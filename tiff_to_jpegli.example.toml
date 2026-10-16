@@ -1,8 +1,9 @@
-# TIFF-to-JPEGli / TIFF-to-HEIF settings.
+# TIFF-to-JPEGli / TIFF-to-HEIF / TIFF-to-JXL settings.
 #
 # Copy this file next to the program and give it the program's name:
 #   TIFF-to-JPEGli.exe   ->  TIFF-to-JPEGli.toml
 #   TIFF-to-HEIF.exe     ->  TIFF-to-HEIF.toml
+#   TIFF-to-JXL.exe      ->  TIFF-to-JXL.toml
 #   tiff_to_jpegli.py    ->  tiff_to_jpegli.toml
 # Every setting is optional; anything left out uses the default shown here.
 #
@@ -35,6 +36,16 @@ bit_depth = 10
 # Sharper colour edges with 4:2:0 (needs a heif-enc built with libsharpyuv).
 sharp_yuv = true
 
+[jxl]
+# Visual distance: lower = higher quality (1.0 is "visually lossless").
+# Split by size like [jpeg], and matched to its quality, so the files are
+# ~25-30% smaller than the JPEGs at the same quality.
+small_image_mp = 28
+small_distance = 1.5
+large_distance = 2.3
+# 1-10: higher is slower and a little smaller. 7 is cjxl's default.
+effort = 7
+
 [metadata]
 # Cameras that don't record a 35mm-equivalent focal length themselves.
 # This list replaces the default list entirely.
@@ -60,10 +71,11 @@ alg = "es256"
 timestamp_url = ""
 
 [output]
-# "jpeg" or "heic". Blank = the program's own format (TIFF-to-JPEGli: jpeg, TIFF-to-HEIF: heic).
+# "jpeg", "heic" or "jxl". Blank = the program's own format
+# (TIFF-to-JPEGli: jpeg, TIFF-to-HEIF: heic, TIFF-to-JXL: jxl).
 format = ""
 
-# Blank = .JPG for JPEG, .HEIC for HEIC.
+# Blank = .JPG / .HEIC / .JXL to match the format.
 extension = ""
 
 # What happens to the TIFF after a successful conversion:

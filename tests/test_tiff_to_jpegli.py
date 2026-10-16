@@ -21,6 +21,8 @@ HAVE_TOOLS = all(shutil.which(x) for x in ["magick", "cjpegli", "exiftool", "c2p
 needs_tools = pytest.mark.skipif(not HAVE_TOOLS, reason="magick/cjpegli/exiftool/c2patool not on PATH")
 HAVE_HEIF = HAVE_TOOLS and all(shutil.which(x) for x in ["heif-enc", "heif-info"])
 needs_heif = pytest.mark.skipif(not HAVE_HEIF, reason="heif-enc/heif-info not on PATH")
+HAVE_JXL = HAVE_TOOLS and all(shutil.which(x) for x in ["cjxl", "djxl", "jxlinfo"])
+needs_jxl = pytest.mark.skipif(not HAVE_JXL, reason="cjxl/djxl/jxlinfo not on PATH")
 
 
 @pytest.fixture(autouse=True)
@@ -161,6 +163,21 @@ def test_looks_complete_heic(tmp_path):
     assert t.looks_complete(good, "heic")
     assert not t.looks_complete(truncated, "heic")
     assert not t.looks_complete(not_heic, "heic")
+
+
+def test_looks_complete_jxl(tmp_path):
+    def box(kind, payload=b""):
+        return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+    container = tmp_path / "c.jxl"
+    container.write_bytes(box(b"JXL ", b"\r\n\x87\n") + box(b"ftyp", b"jxl \0\0\0\0jxl ") + box(b"jxlc", b"z" * 40))
+    bare = tmp_path / "bare.jxl"
+    bare.write_bytes(b"\xff\x0a" + b"z" * 40)
+    truncated = tmp_path / "t.jxl"
+    truncated.write_bytes(container.read_bytes()[:-5])
+    assert t.looks_complete(container, "jxl")
+    assert t.looks_complete(bare, "jxl")
+    assert not t.looks_complete(truncated, "jxl")
 
 
 # ----------------------------------------------------------- end-to-end tests
@@ -372,3 +389,57 @@ def test_heic_without_usable_profile_is_tagged_srgb(tmp_path, kind):
     heic = convert_heic(tmp_path, tiff, '[output]\noriginal = "keep"\n')
     assert heif_colour_boxes(heic) == ["nclx"]
     assert subprocess.run(["heif-info", str(heic)], capture_output=True).returncode == 0
+
+
+# ---------------------------------------------------------- JPEG XL output
+
+SRGB_PROFILE = COLOR_DIR / "sRGB Color Space Profile.icm"
+
+
+def in_srgb(image: Path, out: Path) -> Path:
+    """Colour-manage an image into sRGB, as a colour-managed viewer would for display."""
+    subprocess.run(["magick", str(image), "-profile", str(SRGB_PROFILE), str(out)], check=True)
+    return out
+
+
+def convert_jxl(tmp_path: Path, tiff: Path, config: str = "") -> int:
+    cfg = write_config(tmp_path, config)
+    return t.main(["--config", str(cfg), str(tiff)], app_name="TIFF-to-JXL", default_format="jxl")
+
+
+@needs_jxl
+@pytest.mark.skipif(not (COLOR_DIR / "Display P3.icc").exists() or not SRGB_PROFILE.exists(),
+                    reason="needs the Display P3 and sRGB profiles")
+@pytest.mark.parametrize("profile", ["Display P3.icc", "sRGB Color Space Profile.icm", "ISO22028-2_ROMM-RGB.icc"])
+def test_tiff_to_jxl_keeps_colour_and_metadata(tmp_path, profile):
+    if not (COLOR_DIR / profile).exists():
+        pytest.skip(f"needs {profile}")
+    tiff = make_chart(tmp_path / "chart.tif", profile)
+    expected = patch_means(in_srgb(tiff, tmp_path / "ref.png"))
+    assert convert_jxl(tmp_path, tiff, "[c2pa]\nenabled = false\n") == 0
+
+    jxl = tmp_path / "chart.JXL"
+    assert jxl.exists() and not tiff.exists()
+    tags = json.loads(subprocess.run(["exiftool", "-j", "-n", "-Model", "-FocalLengthIn35mmFormat",
+                                      "-DateTimeOriginal", str(jxl)], capture_output=True).stdout)[0]
+    assert (tags["Model"], tags["FocalLengthIn35mmFormat"]) == ("Canon EOS M3", 35)
+    assert tags["DateTimeOriginal"] == "2024:05:06 07:08:09"
+
+    # libjxl (XnView, Photoshop, browsers) decodes back to a profile that colour-manages correctly.
+    decoded = tmp_path / "decoded.png"
+    subprocess.run(["djxl", str(jxl), str(decoded), "--bits_per_sample=16"], check=True, capture_output=True)
+    assert max_error(patch_means(in_srgb(decoded, tmp_path / "decoded_srgb.png")), expected) < 12
+
+
+@needs_jxl
+def test_jxl_without_embeddable_credentials_stays_unsigned(tmp_path):
+    # c2patool 0.9 can't embed into JPEG XL: it copies the file and writes a .c2pa sidecar.
+    tiff = make_chart(tmp_path / "chart.tif", None)
+    assert convert_jxl(tmp_path, tiff) == 0
+    assert (tmp_path / "chart.JXL").exists()
+    assert not list(tmp_path.glob("*.c2pa"))
+
+    tiff = make_chart(tmp_path / "chart2.tif", None)
+    assert convert_jxl(tmp_path, tiff, "[c2pa]\nrequired = true\n") in (0, 1)
+    signed_ok = (tmp_path / "chart2.JXL").exists()
+    assert tiff.exists() != signed_ok  # either it really signed, or it failed and kept the TIFF

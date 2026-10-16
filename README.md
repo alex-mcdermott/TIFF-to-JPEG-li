@@ -1,8 +1,8 @@
 # TIFF-to-JPEGli
 
 Turn the 16-bit TIFFs you export from Capture One or Lightroom into JPEGs (or
-[HEICs](#tiff-to-heif)) that are a fraction of the size and still look like
-the TIFF.
+[JPEG XLs](#tiff-to-jpeg-xl) or [HEICs](#tiff-to-heif)) that are a fraction
+of the size and still look like the TIFF.
 
 Drop TIFFs onto the app (or make it the "open with" step of an export) and each one is:
 
@@ -29,6 +29,7 @@ These command-line tools must be on your `PATH`:
 |---|---|---|
 | `magick` | reading the TIFF | [ImageMagick 7](https://imagemagick.org/script/download.php) (`winget install ImageMagick.ImageMagick`) |
 | `cjpegli` | encoding | [libjxl releases](https://github.com/libjxl/libjxl/releases) (`jxl-x64-windows-static.zip`) |
+| `cjxl`, `jxlinfo` | JPEG XL output only | same libjxl download as `cjpegli` |
 | `exiftool` | metadata | [ExifTool](https://exiftool.org) (`winget install OliverBetz.ExifTool`) |
 | `c2patool` | Content Credentials (optional) | [c2pa-rs releases](https://github.com/contentauth/c2pa-rs/releases) |
 | `heif-enc`, `heif-info` | HEIC output only | [libheif](https://github.com/strukturag/libheif): on Windows via [MSYS2](https://www.msys2.org) (`pacman -S mingw-w64-x86_64-libheif`, then add `C:\msys64\mingw64\bin` to `PATH`) |
@@ -69,7 +70,7 @@ and their TIFFs are left untouched. Details go to a log:
 - Windows: `%LOCALAPPDATA%\TIFF-to-JPEGli\TIFF-to-JPEGli.log`
 - macOS: `~/Library/Logs/TIFF-to-JPEGli/TIFF-to-JPEGli.log`
 
-(`TIFF-to-HEIF` logs to the same places under its own name.)
+(`TIFF-to-HEIF` and `TIFF-to-JXL` log to the same places under their own names.)
 
 > **Heads-up:** by default the TIFF is **permanently deleted** once its JPEG is
 > safely written. Set `original = "recycle"` or `"keep"` if you'd rather not.
@@ -111,6 +112,41 @@ Without a key of your own, c2patool signs with its built-in **test**
 certificate, and viewers show the signer as "C2PA Test Signing Cert".
 [docs/content-credentials.md](docs/content-credentials.md) explains how to make
 your own certificate with `scripts/make-signing-cert.sh`.
+
+## TIFF to JPEG XL
+
+`TIFF-to-JXL.exe` (or `tiff_to_jxl.py`) runs the same pipeline but writes
+lossy JPEG XL with `cjxl`. It reads `TIFF-to-JXL.toml`, and its settings are
+under `[jxl]`.
+
+JPEG XL is the format here that's actually smaller. Its default distances
+follow the JPEG converter's size split and are matched to its quality, scored
+with [SSIMULACRA 2](https://github.com/cloudinary/ssimulacra2) against the TIFF:
+
+| Photo | JPEG | JPEG XL, same quality | Saving |
+|---|---|---|---|
+| Canon M3, 24 MP | 1.98 MB | 1.41 MB (distance 1.5) | 29% |
+| X-T3, 24 MP | 3.11 MB | 2.22 MB (distance 1.5) | 29% |
+| X-T5, 40 MP | 1.69 MB | 1.26 MB (distance 2.3) | 25% |
+
+Colour: sRGB and Display P3 are stored as JPEG XL's built-in colour spaces,
+and any other profile as the ICC profile itself. Decoded with libjxl (used by
+XnView MP and most apps) and colour-managed, the test charts came back
+correct for sRGB, P3 and ProPhoto.
+
+Things to know:
+
+- **Support varies more than for JPEG.** Use the [platform test
+  set](#testing-on-other-platforms) before relying on it.
+- **Windows' JPEG XL extension** returns Display P3 files *without* their
+  colour profile, so apps that rely on it may show them oversaturated. For
+  other profiles it converts to sRGB, which is correct but clips the wider
+  gamut.
+- **No Content Credentials yet.** c2patool 0.9 can't embed them in JPEG XL:
+  it writes a separate `.c2pa` file instead. The converter notices, discards
+  that and keeps the JXL unsigned. Set `[c2pa] enabled = false` to skip the
+  attempt. ExifTool can't write JPEG XL either, so metadata goes in through
+  the intermediate PNG, as for HEIC.
 
 ## TIFF to HEIF
 
@@ -159,11 +195,27 @@ to sRGB first. Settings are at the top of the script.
 pwsh -File avif\tiff_to_avif.ps1 photo.tif
 ```
 
+## Testing on other platforms
+
+Colour handling differs a lot between apps, phones and websites, so test the
+formats you plan to use on the places you'll view or upload them:
+
+1. `python scripts/make_test_chart.py charts` makes a 16-bit colour test chart
+   in Display P3 and in sRGB.
+2. Export a few of your own photos as TIFF in both Display P3 and sRGB.
+3. Run them all through each converter with `[output] original = "keep"` (and
+   `tiff_to_avif.ps1 -KeepOriginal`).
+
+On each platform, the P3 and sRGB versions of a photo should look the same
+(on a wide-gamut screen the P3 one can look slightly richer). If the P3 one is
+clearly more saturated, the app ignores colour profiles. On the chart, a
+dull or orange "Red" patch means a wrong YCbCr matrix.
+
 ## Building
 
 ```powershell
 pip install pyinstaller
-.\build.ps1          # -> dist\TIFF-to-JPEGli.exe and dist\TIFF-to-HEIF.exe
+.\build.ps1          # -> dist\TIFF-to-JPEGli.exe, TIFF-to-HEIF.exe and TIFF-to-JXL.exe
 .\build.ps1 -Avif    # also dist\TIFF-to-AVIF.exe (Install-Module ps2exe first)
 ```
 

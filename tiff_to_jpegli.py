@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""TIFF-to-JPEGli: replace TIFF exports with small, high-quality JPEGs (or HEICs).
+"""TIFF-to-JPEGli: replace TIFF exports with small, high-quality JPEGs (or HEICs / JPEG XLs).
 
-Each TIFF is encoded (JPEG with Google's jpegli, or HEIC with libheif/x265),
-gets its metadata and colour profile copied across, is signed with Content
-Credentials (C2PA) that chain to any provenance already in the TIFF, and then
-replaces the TIFF.
+Each TIFF is encoded (JPEG with Google's jpegli, HEIC with libheif/x265, or
+JPEG XL with cjxl), gets its metadata and colour profile copied across, is
+signed with Content Credentials (C2PA) that chain to any provenance already in
+the TIFF, and then replaces the TIFF.
 
 Drop TIFFs (or folders) onto the app, set it as an "Open With" target in
 Capture One / Lightroom, or run it from a terminal:
 
     python tiff_to_jpegli.py [--config FILE] PATH [PATH ...]
     python tiff_to_heif.py   [--config FILE] PATH [PATH ...]
+    python tiff_to_jxl.py    [--config FILE] PATH [PATH ...]
 
 Settings are read from a TOML file next to the program with the same name
 (TIFF-to-JPEGli.exe -> TIFF-to-JPEGli.toml). See tiff_to_jpegli.example.toml.
@@ -38,7 +39,7 @@ from pathlib import Path
 
 __version__ = "2.1.0"
 
-APP_NAME = "TIFF-to-JPEGli"  # main() switches this to "TIFF-to-HEIF" for the HEIF build
+APP_NAME = "TIFF-to-JPEGli"  # main() switches this for the HEIF and JXL builds
 OS_TYPE = platform.system()
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if OS_TYPE == "Windows" else 0
 TIFF_SUFFIXES = {".tif", ".tiff"}
@@ -46,7 +47,10 @@ ORIGINAL_MODES = {"delete", "recycle", "keep"}
 FORMATS = {
     "jpeg": {"extension": ".JPG", "tools": ["magick", "cjpegli", "exiftool"]},
     "heic": {"extension": ".HEIC", "tools": ["magick", "heif-enc", "heif-info", "exiftool"]},
+    "jxl": {"extension": ".JXL", "tools": ["magick", "cjxl", "jxlinfo", "exiftool"]},
 }
+# Reads a finished file back to prove it still opens (c2patool can damage some formats).
+READBACK = {"heic": "heif-info", "jxl": "jxlinfo"}
 
 # Running from a terminal -> messages go to the console. Launched from
 # Explorer, Capture One or Automator -> there's no console, so use dialogs.
@@ -65,6 +69,14 @@ DEFAULT_CONFIG = {
         "quality": 57,
         "bit_depth": 10,
         "sharp_yuv": True,
+    },
+    "jxl": {
+        # Same split as [jpeg], and matched to its quality (SSIMULACRA 2), so a
+        # JXL looks like the JPEG would but is ~25-30% smaller.
+        "small_image_mp": 28,
+        "small_distance": 1.5,
+        "large_distance": 2.3,
+        "effort": 7,
     },
     "metadata": {
         # These bodies don't record FocalLengthIn35mmFormat themselves.
@@ -182,6 +194,11 @@ def load_config(path: Path | None, default_format: str = "jpeg") -> tuple[dict, 
         raise ConfigError(f"{where}output.original must be one of {sorted(ORIGINAL_MODES)}")
     if int(cfg["heic"]["bit_depth"]) not in (8, 10):
         raise ConfigError(f"{where}heic.bit_depth must be 8 or 10")
+    for key in ("small_distance", "large_distance"):
+        if not 0 < float(cfg["jxl"][key]) <= 25:
+            raise ConfigError(f"{where}jxl.{key} must be above 0 and at most 25")
+    if int(cfg["jxl"]["effort"]) not in range(1, 11):
+        raise ConfigError(f"{where}jxl.effort must be 1-10")
     # Key/cert paths are relative to the config file.
     for key in ("private_key", "sign_cert"):
         if cfg["c2pa"][key] and path:
@@ -310,13 +327,16 @@ def looks_complete(path: Path, fmt: str) -> bool:
             start = f.read(2)
             f.seek(-2, os.SEEK_END)
             return start == b"\xff\xd8" and f.read(2) == b"\xff\xd9"
-        # HEIC (ISO BMFF): starts with an ftyp box, and the top-level boxes
-        # add up exactly to the file size.
+        if fmt == "jxl" and f.read(2) == b"\xff\x0a":
+            return size > 16  # bare codestream, no boxes to check; the read-back covers it
+        # HEIC, or JPEG XL in its container: ISO BMFF boxes, starting with
+        # ftyp / "JXL ", that add up exactly to the file size.
+        first = b"ftyp" if fmt == "heic" else b"JXL "
         pos = 0
         while pos < size:
             f.seek(pos)
             header = f.read(16)
-            if len(header) < 8 or (pos == 0 and header[4:8] != b"ftyp"):
+            if len(header) < 8 or (pos == 0 and header[4:8] != first):
                 return False
             box = int.from_bytes(header[:4], "big")
             if box == 1:
@@ -436,6 +456,23 @@ def encode_jpeg(tiff: Path, dest: Path, megapixels: float | None, metadata: list
     run(["exiftool", *metadata, "-overwrite_original", dest], "ExifTool (copy metadata)")
 
 
+def png_with_metadata(tiff: Path, png: Path, gray: bool, metadata: list, cfg: dict, flog) -> None:
+    """First page of the TIFF -> 16-bit RGB PNG carrying the TIFF's ICC profile, EXIF and XMP.
+
+    heif-enc and cjxl copy all three from the PNG into their output. Editing
+    the HEIC/JXL afterwards isn't an option: ExifTool can't write JPEG XL, and
+    c2patool 0.9 corrupts HEICs that ExifTool has edited.
+    """
+    magick = ["magick", f"{tiff}[0]", "-alpha", "off"]
+    if gray:
+        magick += ["+profile", "icc"]  # a grey profile can't describe the RGB data written here
+    magick += [*sharpen_args(cfg), "-define", "png:exclude-chunks=sRGB,gAMA,cHRM",
+               "-define", "png:compression-level=1", f"PNG48:{png}"]  # PNG48 = always 16-bit RGB
+    run(magick, "ImageMagick")
+    flog.info("📝 Copying metadata...")
+    run(["exiftool", *metadata, "-overwrite_original", png], "ExifTool (copy metadata)")
+
+
 def encode_heic(tiff: Path, dest: Path, profile: str | None, gray: bool, metadata: list,
                 cfg: dict, work: Path, flog) -> None:
     """Encode the way iPhones lay out their HEICs, which every reader handles.
@@ -445,20 +482,9 @@ def encode_heic(tiff: Path, dest: Path, profile: str | None, gray: bool, metadat
     * YCbCr with the BT.601 matrix at full range. Windows' HEIF decoder
       ignores the signalled matrix in 8-bit files and always assumes BT.601,
       so any other matrix shifts the colours there.
-    * Metadata is written into the intermediate PNG and heif-enc carries it
-      across. Editing the HEIC with ExifTool instead leaves it in a layout that
-      c2patool 0.9.x then corrupts while signing.
     """
     png = work / "image.png"
-    magick = ["magick", f"{tiff}[0]", "-alpha", "off"]
-    if gray:
-        magick += ["+profile", "icc"]  # a grey profile can't describe the RGB data heif-enc needs
-    magick += [*sharpen_args(cfg), "-define", "png:exclude-chunks=sRGB,gAMA,cHRM",
-               "-define", "png:compression-level=1", f"PNG48:{png}"]  # PNG48 = always 16-bit RGB
-    run(magick, "ImageMagick")
-
-    flog.info("📝 Copying metadata...")
-    run(["exiftool", *metadata, "-overwrite_original", png], "ExifTool (copy metadata)")
+    png_with_metadata(tiff, png, gray, metadata, cfg, flog)
 
     heic = cfg["heic"]
     primaries, transfer = heic_cicp(None if gray else profile)
@@ -470,6 +496,24 @@ def encode_heic(tiff: Path, dest: Path, profile: str | None, gray: bool, metadat
     if heic["sharp_yuv"]:
         cmd += ["-C", "sharp-yuv"]  # crisper colour edges with 4:2:0
     run(cmd + ["-o", dest, png], "heif-enc")
+    discard(png)
+
+
+def encode_jxl(tiff: Path, dest: Path, megapixels: float | None, profile: str | None, gray: bool,
+               metadata: list, cfg: dict, work: Path, flog) -> None:
+    """Lossy JPEG XL. cjxl stores sRGB and Display P3 as built-in colour
+    spaces and anything else as the ICC profile, and keeps the full 16-bit
+    precision of the PNG."""
+    png = work / "image.png"
+    png_with_metadata(tiff, png, gray, metadata, cfg, flog)
+
+    jxl = cfg["jxl"]
+    small = megapixels is not None and megapixels < jxl["small_image_mp"]
+    distance = float(jxl["small_distance"] if small else jxl["large_distance"])
+    mp = f"{megapixels:.1f} MP" if megapixels is not None else "unknown size"
+    flog.info("⚙️ Encoding JPEG XL (%s -> distance %s, effort %d, %s)...", mp, distance,
+              int(jxl["effort"]), profile or "no ICC profile")
+    run(["cjxl", png, dest, "-d", distance, "-e", int(jxl["effort"])], "cjxl")
     discard(png)
 
 
@@ -504,10 +548,15 @@ def sign(encoded: Path, tiff: Path, title: str, cfg: dict, work: Path, flog) -> 
     manifest = work / "manifest.json"
     manifest.write_text(json.dumps(build_manifest(title, cfg)), encoding="utf-8")
     signed = work / f"signed{encoded.suffix}"
+    fmt = cfg["output"]["format"]
     try:
         run(["c2patool", encoded, "-m", manifest, "-p", tiff, "-o", signed, "--force"], "c2patool")
-        if cfg["output"]["format"] == "heic":
-            run(["heif-info", signed], "Reading back the signed HEIC")
+        # For formats it can't embed into (JPEG XL in c2patool 0.9), c2patool
+        # copies the file unchanged and writes a .c2pa sidecar instead.
+        if signed.with_suffix(".c2pa").exists() or signed.read_bytes() == encoded.read_bytes():
+            raise StepError(f"this c2patool can't embed Content Credentials in {encoded.suffix} files")
+        if fmt in READBACK:
+            run([READBACK[fmt], signed], f"Reading back the signed {encoded.suffix}")
         return signed
     except StepError as e:
         if cfg["c2pa"]["required"]:
@@ -533,7 +582,7 @@ def convert(tiff: Path, cfg: dict) -> Path:
 
     # Metadata + colour profile (and 35mm-equivalent focal length if needed)
     metadata = ["-TagsFromFile", tiff, "-all:all"]
-    if not (gray and fmt == "heic"):
+    if not (gray and fmt != "jpeg"):  # HEIC/JXL go through an RGB PNG, so a grey profile won't fit
         metadata.append("-icc_profile")
     focal_35mm = equivalent_focal_length(tags.get("Model"), tags.get("FocalLength"),
                                          cfg["metadata"]["crop_factors"])
@@ -546,10 +595,13 @@ def convert(tiff: Path, cfg: dict) -> Path:
     with tempfile.TemporaryDirectory(prefix="tiff2jpegli-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
         encoded = work / out.name
+        profile = tags.get("ProfileDescription")
         if fmt == "jpeg":
             encode_jpeg(tiff, encoded, megapixels, metadata, cfg, work, flog)
+        elif fmt == "heic":
+            encode_heic(tiff, encoded, profile, gray, metadata, cfg, work, flog)
         else:
-            encode_heic(tiff, encoded, tags.get("ProfileDescription"), gray, metadata, cfg, work, flog)
+            encode_jxl(tiff, encoded, megapixels, profile, gray, metadata, cfg, work, flog)
 
         # Content Credentials. This must be the last change to the file's
         # contents: editing it afterwards would break the signature.

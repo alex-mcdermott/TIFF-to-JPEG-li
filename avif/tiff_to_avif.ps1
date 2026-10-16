@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Drop TIFF files or folders onto TIFF-to-AVIF.exe (built with ps2exe, see build.ps1), or run:
-    pwsh -File tiff_to_avif.ps1 <files or folders>
+    pwsh -File tiff_to_avif.ps1 [-KeepOriginal] <files or folders>
 
   Colour handling:
     * sRGB and Display P3 images keep their ICC profile and get matching CICP tags.
@@ -17,6 +17,7 @@
   Keep this file ASCII-only: Windows PowerShell 5.1 misreads UTF-8 without a BOM.
 #>
 param(
+  [switch] $KeepOriginal,   # keep the TIFFs instead of deleting them
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]] $Paths
 )
@@ -145,9 +146,14 @@ function Convert-File([string]$inPath) {
     return $false
   }
 
-  # -LiteralPath matters: names like "IMG[1].tif" would otherwise be treated as wildcards.
-  Remove-Item -LiteralPath $inPath -Force
-  Write-Host "  Done: $([IO.Path]::GetFileName($outPath)) ($([math]::Round((Get-Item -LiteralPath $outPath).Length / 1KB)) KB), original deleted."
+  $size = "$([math]::Round((Get-Item -LiteralPath $outPath).Length / 1KB)) KB"
+  if ($KeepOriginal) {
+    Write-Host "  Done: $([IO.Path]::GetFileName($outPath)) ($size), original kept."
+  } else {
+    # -LiteralPath matters: names like "IMG[1].tif" would otherwise be treated as wildcards.
+    Remove-Item -LiteralPath $inPath -Force
+    Write-Host "  Done: $([IO.Path]::GetFileName($outPath)) ($size), original deleted."
+  }
   return $true
 }
 

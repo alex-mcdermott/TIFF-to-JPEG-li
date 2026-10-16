@@ -1,5 +1,5 @@
-# Builds dist\TIFF-to-JPEGli.exe and dist\TIFF-to-HEIF.exe (and dist\TIFF-to-AVIF.exe with -Avif).
-#   .\build.ps1          # JPEGli + HEIF exes
+# Builds dist\TIFF-to-JPEGli.exe, TIFF-to-HEIF.exe and TIFF-to-JXL.exe (and TIFF-to-AVIF.exe with -Avif).
+#   .\build.ps1          # JPEGli, HEIF and JXL exes
 #   .\build.ps1 -Avif    # also the AVIF exe (needs: Install-Module ps2exe)
 param([switch] $Avif)
 
@@ -16,4 +16,4 @@ if ($Avif) {
 
 Write-Host "`nBuilt:" -ForegroundColor Green
 Get-ChildItem dist\*.exe | ForEach-Object { Write-Host "  $($_.FullName)" }
-Write-Host "Put a TIFF-to-JPEGli.toml / TIFF-to-HEIF.toml next to an exe to change its settings (see tiff_to_jpegli.example.toml)."
+Write-Host "Put a TIFF-to-JPEGli.toml / TIFF-to-HEIF.toml / TIFF-to-JXL.toml next to an exe to change its settings (see tiff_to_jpegli.example.toml)."

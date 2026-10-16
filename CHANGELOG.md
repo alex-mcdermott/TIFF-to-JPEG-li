@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.0 (2026-10-16)
+
+**New: TIFF-to-JXL**, lossy JPEG XL output on the same engine (`cjxl`).
+Its default distances follow the JPEG converter's size split and match its
+quality, giving files 25–30% smaller than the JPEGs (SSIMULACRA 2 against the
+TIFF). Metadata and colour go through the intermediate PNG. c2patool 0.9 can't
+embed Content Credentials in JPEG XL, so those files stay unsigned (the
+`.c2pa` sidecar it writes is discarded).
+
+- Signing now checks the credentials were really embedded, not written to a sidecar.
+- `tiff_to_avif.ps1 -KeepOriginal` keeps the TIFFs.
+- `scripts/make_test_chart.py` builds the sRGB / Display P3 colour test chart.
+
 ## 2.1.0 (2026-10-16)
 
 **New: TIFF-to-HEIF**, a rebuild of the old `TIFtoHEIF-normal.ps1` on the same
