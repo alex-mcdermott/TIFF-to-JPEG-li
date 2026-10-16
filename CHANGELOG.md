@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.1.0 (2026-10-16)
+
+**New: TIFF-to-HEIF**, a rebuild of the old `TIFtoHEIF-normal.ps1` on the same
+engine as the JPEG converter. It gets the same settings, Content Credentials,
+safe replacement and error reporting.
+
+Colour fixes compared with the old script:
+
+- Encodes with the BT.601 YCbCr matrix (was BT.709). Windows' HEIF decoder
+  ignores the signalled matrix in 8-bit files, so 8-bit Display P3 HEICs from
+  the old script showed shifted, desaturated reds, greens and blues in Photos
+  and Explorer.
+- Always 16-bit into the encoder. ImageMagick writes an 8-bit PNG when the
+  16-bit values happen to fit in 8 bits, which silently produced 8-bit HEICs.
+- sRGB exports now carry an ICC profile. Before, they only had CICP tags.
+- A single ICC colour box, the layout iPhones use, replaces the
+  `add_nclx.py` binary patch that re-inserted a second box.
+- Metadata is written before encoding, so the HEIC can be signed with
+  Content Credentials (c2patool 0.9 corrupts HEICs that ExifTool has edited).
+  The signed file is read back before it replaces anything.
+
+**Settings changes:** JPEG quality moved from `[encoding]` to `[jpeg]`;
+`encoding.unsharp` is now top-level `sharpen`; new `[heic]` section and
+`output.format`. `output.extension` now defaults to `.JPG` / `.HEIC` by
+format.
+
 ## 2.0.0 (2026-10-16)
 
 First release as a repo. The image output is identical to 1.x (same encoder

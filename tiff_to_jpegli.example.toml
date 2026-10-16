@@ -1,7 +1,8 @@
-# TIFF-to-JPEGli settings.
+# TIFF-to-JPEGli / TIFF-to-HEIF settings.
 #
 # Copy this file next to the program and give it the program's name:
 #   TIFF-to-JPEGli.exe   ->  TIFF-to-JPEGli.toml
+#   TIFF-to-HEIF.exe     ->  TIFF-to-HEIF.toml
 #   tiff_to_jpegli.py    ->  tiff_to_jpegli.toml
 # Every setting is optional; anything left out uses the default shown here.
 #
@@ -14,17 +15,25 @@ author = ""
 # How many files to convert at once. 0 = automatic (half your CPU threads, max 8).
 workers = 0
 
-[encoding]
+# Optional output sharpening: ImageMagick -unsharp passes ("radiusxsigma+amount+threshold"),
+# applied at 16-bit before encoding. Example of a fine-edge pass plus a "clarity" pass:
+#   sharpen = ["0x0.5+0.35+0.03", "0x2.0+0.4+0"]
+sharpen = []
+
+[jpeg]
 # Images under this many megapixels use the "small" settings (higher quality,
 # no chroma subsampling); everything else uses "large".
 small_image_mp = 28
 small = { quality = 87, subsampling = "444" }
 large = { quality = 84, subsampling = "420" }
 
-# Optional output sharpening: ImageMagick -unsharp passes ("radiusxsigma+amount+threshold"),
-# applied at 16-bit before encoding. Example of a fine-edge pass plus a "clarity" pass:
-#   unsharp = ["0x0.5+0.35+0.03", "0x2.0+0.4+0"]
-unsharp = []
+[heic]
+quality = 57
+# 10-bit decodes correctly everywhere we tested. 8-bit is what iPhones write,
+# but Windows decodes 8-bit HEICs with the wrong colours unless they're Display P3.
+bit_depth = 10
+# Sharper colour edges with 4:2:0 (needs a heif-enc built with libsharpyuv).
+sharp_yuv = true
 
 [metadata]
 # Cameras that don't record a 35mm-equivalent focal length themselves.
@@ -35,8 +44,8 @@ crop_factors = { "Canon EOS M50" = 1.6, "Canon EOS M3" = 1.6 }
 # Add Content Credentials (needs c2patool).
 enabled = true
 
-# If signing fails: true = keep the TIFF and discard the JPEG,
-#                   false = keep the JPEG without credentials.
+# If signing fails: true = keep the TIFF and discard the output,
+#                   false = keep the output without credentials.
 required = false
 
 # Your signing key and certificate chain, relative to this file. If blank,
@@ -51,7 +60,11 @@ alg = "es256"
 timestamp_url = ""
 
 [output]
-extension = ".JPG"
+# "jpeg" or "heic". Blank = the program's own format (TIFF-to-JPEGli: jpeg, TIFF-to-HEIF: heic).
+format = ""
+
+# Blank = .JPG for JPEG, .HEIC for HEIC.
+extension = ""
 
 # What happens to the TIFF after a successful conversion:
 # "delete" (permanent), "recycle" (Recycle Bin / Trash) or "keep".

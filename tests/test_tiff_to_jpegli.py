@@ -1,7 +1,7 @@
-"""Tests for tiff_to_jpegli.
+"""Tests for tiff_to_jpegli (JPEG and HEIC output).
 
-The unit tests run anywhere. The end-to-end tests need ImageMagick, cjpegli,
-ExifTool and c2patool on PATH and are skipped otherwise.
+The unit tests run anywhere. The end-to-end tests need ImageMagick, cjpegli /
+libheif, ExifTool and c2patool on PATH and are skipped otherwise.
 """
 
 import json
@@ -19,6 +19,8 @@ import tiff_to_jpegli as t  # noqa: E402
 
 HAVE_TOOLS = all(shutil.which(x) for x in ["magick", "cjpegli", "exiftool", "c2patool"])
 needs_tools = pytest.mark.skipif(not HAVE_TOOLS, reason="magick/cjpegli/exiftool/c2patool not on PATH")
+HAVE_HEIF = HAVE_TOOLS and all(shutil.which(x) for x in ["heif-enc", "heif-info"])
+needs_heif = pytest.mark.skipif(not HAVE_HEIF, reason="heif-enc/heif-info not on PATH")
 
 
 @pytest.fixture(autouse=True)
@@ -30,10 +32,21 @@ def no_dialogs(monkeypatch):
 # ---------------------------------------------------------------- unit tests
 
 def test_choose_encoding_by_size():
-    enc = t.DEFAULT_CONFIG["encoding"]
-    assert t.choose_encoding(24.0, enc) == (87, "444")
-    assert t.choose_encoding(40.2, enc) == (84, "420")
-    assert t.choose_encoding(None, enc) == (84, "420")
+    jpeg = t.DEFAULT_CONFIG["jpeg"]
+    assert t.choose_encoding(24.0, jpeg) == (87, "444")
+    assert t.choose_encoding(40.2, jpeg) == (84, "420")
+    assert t.choose_encoding(None, jpeg) == (84, "420")
+
+
+@pytest.mark.parametrize("profile, expected", [
+    ("sRGB IEC61966-2.1", (1, 13)),
+    ("Display P3", (12, 13)),
+    ("DCI-P3", (2, 2)),
+    ("Adobe RGB (1998)", (2, 2)),
+    (None, (1, 13)),
+])
+def test_heic_cicp(profile, expected):
+    assert t.heic_cicp(profile) == expected
 
 
 @pytest.mark.parametrize("model, focal, expected", [
@@ -49,12 +62,23 @@ def test_equivalent_focal_length(model, focal, expected):
 
 
 def test_merge_config_overrides_and_rejects_typos():
-    cfg = t.merge_config(t.DEFAULT_CONFIG, {"author": "A", "encoding": {"small": {"quality": 90}}})
+    cfg = t.merge_config(t.DEFAULT_CONFIG, {"author": "A", "jpeg": {"small": {"quality": 90}}})
     assert cfg["author"] == "A"
-    assert cfg["encoding"]["small"] == {"quality": 90, "subsampling": "444"}
-    assert cfg["encoding"]["large"]["quality"] == 84
-    with pytest.raises(t.ConfigError, match="encoding.smal"):
-        t.merge_config(t.DEFAULT_CONFIG, {"encoding": {"smal": {}}})
+    assert cfg["jpeg"]["small"] == {"quality": 90, "subsampling": "444"}
+    assert cfg["jpeg"]["large"]["quality"] == 84
+    with pytest.raises(t.ConfigError, match="jpeg.smal"):
+        t.merge_config(t.DEFAULT_CONFIG, {"jpeg": {"smal": {}}})
+
+
+def test_output_format_and_extension_follow_the_program(tmp_path):
+    empty = tmp_path / "empty.toml"
+    empty.write_text("", encoding="utf-8")
+    assert t.load_config(empty)[0]["output"]["extension"] == ".JPG"
+    heic = t.load_config(empty, default_format="heic")[0]["output"]
+    assert (heic["format"], heic["extension"]) == ("heic", ".HEIC")
+    explicit = tmp_path / "explicit.toml"
+    explicit.write_text('[output]\nformat = "jpeg"\nextension = ".jpg"\n', encoding="utf-8")
+    assert t.load_config(explicit, default_format="heic")[0]["output"]["extension"] == ".jpg"
 
 
 def test_crop_factors_replace_rather_than_merge():
@@ -71,10 +95,11 @@ def test_load_config_resolves_key_paths(tmp_path):
     assert Path(cfg["c2pa"]["private_key"]) == (tmp_path / "keys" / "me.key").resolve()
 
 
-def test_example_config_matches_defaults():
+def test_example_config_matches_defaults(tmp_path):
     example = Path(__file__).resolve().parents[1] / "tiff_to_jpegli.example.toml"
-    cfg, _ = t.load_config(example)
-    assert cfg == t.DEFAULT_CONFIG
+    empty = tmp_path / "empty.toml"
+    empty.write_text("", encoding="utf-8")
+    assert t.load_config(example)[0] == t.load_config(empty)[0]
 
 
 def test_load_config_rejects_bad_original_mode(tmp_path):
@@ -115,12 +140,27 @@ def test_retry_waits_out_a_temporary_lock():
     assert len(calls) == 3
 
 
-def test_looks_like_complete_jpeg(tmp_path):
+def test_looks_complete_jpeg(tmp_path):
     good, bad = tmp_path / "good.jpg", tmp_path / "bad.jpg"
     good.write_bytes(b"\xff\xd8" + b"data" + b"\xff\xd9")
     bad.write_bytes(b"\xff\xd8" + b"data")
-    assert t.looks_like_complete_jpeg(good)
-    assert not t.looks_like_complete_jpeg(bad)
+    assert t.looks_complete(good, "jpeg")
+    assert not t.looks_complete(bad, "jpeg")
+
+
+def test_looks_complete_heic(tmp_path):
+    def box(kind, payload=b""):
+        return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+    good = tmp_path / "good.heic"
+    good.write_bytes(box(b"ftyp", b"heic\0\0\0\0") + box(b"meta", b"x" * 20) + box(b"mdat", b"y" * 50))
+    truncated = tmp_path / "truncated.heic"
+    truncated.write_bytes(good.read_bytes()[:-10])
+    not_heic = tmp_path / "not.heic"
+    not_heic.write_bytes(box(b"mdat", b"y" * 50))
+    assert t.looks_complete(good, "heic")
+    assert not t.looks_complete(truncated, "heic")
+    assert not t.looks_complete(not_heic, "heic")
 
 
 # ----------------------------------------------------------- end-to-end tests
@@ -216,3 +256,119 @@ def test_recycle_mode_removes_tiff(tmp_path):
     cfg = write_config(tmp_path, '[output]\noriginal = "recycle"\n')
     assert t.main(["--config", str(cfg), str(tiff)]) == 0
     assert not tiff.exists() and (tmp_path / "recycle-me.JPG").exists()
+
+
+# ------------------------------------------------------------- HEIC output
+
+# Saturated patches are where a wrong YCbCr matrix or a lost profile shows up first.
+PATCHES = ["#FF0000", "#00FF00", "#0000FF", "#E0A080"]
+COLOR_DIR = Path(r"C:\Windows\System32\spool\drivers\color")
+
+
+def make_chart(path: Path, profile: str | None):
+    """A 16-bit TIFF of four 96px patches, optionally tagged with an ICC profile."""
+    cmd = ["magick", "-size", "96x96", *[f"xc:{c}" for c in PATCHES], "+append", "-depth", "16"]
+    if profile:
+        cmd += ["-profile", str(COLOR_DIR / profile)]  # untagged image -> assigns the profile
+    subprocess.run(cmd + [str(path)], check=True)
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-Model=Canon EOS M3", "-FocalLength=22",
+                    "-DateTimeOriginal=2024:05:06 07:08:09", str(path)], check=True)
+    return path
+
+
+def patch_means(image: Path) -> list[tuple[float, ...]]:
+    """Average RGB (0-255) of the middle of each patch, in the image's own colour space."""
+    out = subprocess.run(["magick", str(image), "-alpha", "off", "-crop", "96x96", "+repage",
+                          "-shave", "16x16", "-resize", "1x1!", "-depth", "16", "txt:-"],
+                         capture_output=True, text=True, check=True).stdout
+    rows = [line.split("(", 1)[1].split(")", 1)[0].split(",")[:3] for line in out.splitlines() if line.startswith("0,0:")]
+    return [tuple(float(v) / 257 for v in row) for row in rows]
+
+
+def max_error(a, b) -> float:
+    return max(abs(x - y) for pa, pb in zip(a, b) for x, y in zip(pa, pb))
+
+
+def decode_with_windows(heic: Path, png: Path) -> Path:
+    """Decode through WIC, the codec Windows Photos and Explorer use."""
+    script = (
+        "Add-Type -AssemblyName PresentationCore;"
+        f"$s=[IO.File]::OpenRead('{heic}');"
+        "$d=[System.Windows.Media.Imaging.BitmapDecoder]::Create($s,'PreservePixelFormat,IgnoreColorProfile','OnLoad');"
+        "$e=New-Object System.Windows.Media.Imaging.PngBitmapEncoder;"
+        "$e.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($d.Frames[0]));"
+        f"$o=[IO.File]::Create('{png}');$e.Save($o);$o.Close();$s.Close()"
+    )
+    subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True, capture_output=True)
+    return png
+
+
+def heif_colour_boxes(heic: Path) -> list[str]:
+    dump = subprocess.run(["heif-info", "-d", str(heic)], capture_output=True, text=True).stdout
+    return [line.split(":")[1].strip() for line in dump.splitlines() if "colour_type:" in line]
+
+
+def convert_heic(tmp_path: Path, tiff: Path, config: str = "") -> Path:
+    cfg = write_config(tmp_path, config)
+    assert t.main(["--config", str(cfg), str(tiff)], app_name="TIFF-to-HEIF", default_format="heic") == 0
+    return tiff.with_suffix(".HEIC")
+
+
+@needs_heif
+@pytest.mark.skipif(not (COLOR_DIR / "Display P3.icc").exists(), reason="needs the Display P3 profile")
+def test_p3_tiff_to_heic_keeps_colour_metadata_and_credentials(tmp_path):
+    tiff = make_chart(tmp_path / "chart.tif", "Display P3.icc")
+    expected = patch_means(tiff)
+    heic = convert_heic(tmp_path, tiff, 'author = "Jo Bloggs"\n')
+
+    assert heic.exists() and not tiff.exists()
+    assert heif_colour_boxes(heic) == ["prof"]  # one ICC box, like iPhone HEICs
+    tags = json.loads(subprocess.run(["exiftool", "-j", "-n", "-ProfileDescription", "-Model",
+                                      "-FocalLengthIn35mmFormat", "-DateTimeOriginal", str(heic)],
+                                     capture_output=True).stdout)[0]
+    assert tags["ProfileDescription"] == "Display P3"
+    assert (tags["Model"], tags["FocalLengthIn35mmFormat"]) == ("Canon EOS M3", 35)
+    assert tags["DateTimeOriginal"] == "2024:05:06 07:08:09"
+
+    manifest = c2pa_report(heic)
+    assert manifest["title"] == "chart.HEIC"
+    assert [i["title"] for i in manifest["ingredients"]] == ["chart.tif"]
+    assert "Jo Bloggs" in json.dumps(manifest)
+
+    assert max_error(patch_means(heic), expected) < 4  # libheif (XnView, GIMP, ImageMagick...)
+    if sys.platform == "win32":
+        assert max_error(patch_means(decode_with_windows(heic, tmp_path / "wic.png")), expected) < 4
+
+
+@needs_heif
+@pytest.mark.skipif(sys.platform != "win32", reason="checks Windows' own HEIF decoder")
+@pytest.mark.parametrize("profile, description, bit_depth", [
+    ("sRGB Color Space Profile.icm", "sRGB IEC61966-2.1", 10),
+    ("Display P3.icc", "Display P3", 10),
+    ("ISO22028-2_ROMM-RGB.icc", "ISO 22028-2 ROMM RGB profile", 10),
+    # 8-bit: Windows ignores the signalled YCbCr matrix and guesses from the
+    # ICC profile. Only the iPhone layout (Display P3 + BT.601) comes out right.
+    ("Display P3.icc", "Display P3", 8),
+])
+def test_heic_colours_survive_windows_decoder(tmp_path, profile, description, bit_depth):
+    if not (COLOR_DIR / profile).exists():
+        pytest.skip(f"needs {profile}")
+    tiff = make_chart(tmp_path / "chart.tif", profile)
+    expected = patch_means(tiff)
+    heic = convert_heic(tmp_path, tiff, f"[heic]\nbit_depth = {bit_depth}\n[c2pa]\nenabled = false\n")
+    assert subprocess.run(["exiftool", "-s3", "-ProfileDescription", str(heic)],
+                          capture_output=True, text=True).stdout.strip() == description
+    assert max_error(patch_means(decode_with_windows(heic, tmp_path / "wic.png")), expected) < 4
+
+
+@needs_heif
+@pytest.mark.parametrize("kind", ["untagged", "gray"])
+def test_heic_without_usable_profile_is_tagged_srgb(tmp_path, kind):
+    tiff = tmp_path / f"{kind}.tif"
+    if kind == "gray":
+        make_tiff(tiff, extra=["-colorspace", "Gray"])
+    else:
+        make_chart(tiff, None)
+    heic = convert_heic(tmp_path, tiff, '[output]\noriginal = "keep"\n')
+    assert heif_colour_boxes(heic) == ["nclx"]
+    assert subprocess.run(["heif-info", str(heic)], capture_output=True).returncode == 0

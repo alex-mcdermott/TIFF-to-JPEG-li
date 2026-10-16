@@ -23,7 +23,8 @@ param(
 
 # ===== SETTINGS =====
 $Quality  = 84          # avifenc quality (0-100)
-$BitDepth = 10          # AVIF bit depth
+$BitDepth = 10          # AVIF bit depth. Keep 10: Windows decodes 8-bit AVIFs with the wrong
+                        # YCbCr matrix for most colour profiles (10-bit is always right).
 $Speed    = 6           # avifenc speed (0 = slowest/smallest, 10 = fastest)
 $Yuv      = "420"       # chroma subsampling: 444, 422 or 420
 

@@ -47,6 +47,15 @@ Set `timestamp_url` (e.g. `http://timestamp.digicert.com`) to have a timestamp
 authority countersign each manifest. The signature then stays verifiable after
 your certificate expires. It needs an internet connection during conversion.
 
+## HEIC
+
+HEICs are signed too. c2patool 0.9.12 corrupts a HEIC that ExifTool has
+already edited: the result won't open in libheif-based apps such as XnView.
+So the HEIF converter writes the metadata into the intermediate PNG before
+encoding, and reads every signed HEIC back with `heif-info` before using it.
+If that check fails, the file is kept unsigned (or the conversion fails, if
+`required = true`).
+
 ## Why signing happens last
 
 The signature covers the file's bytes, so any edit after signing (even a

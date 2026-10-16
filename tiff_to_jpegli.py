@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""TIFF-to-JPEGli: replace TIFF exports with small, high-quality JPEGs.
+"""TIFF-to-JPEGli: replace TIFF exports with small, high-quality JPEGs (or HEICs).
 
-Each TIFF is encoded with Google's jpegli encoder, gets its metadata and
-colour profile copied across, is signed with Content Credentials (C2PA) that
-chain to any provenance already in the TIFF, and then replaces the TIFF.
+Each TIFF is encoded (JPEG with Google's jpegli, or HEIC with libheif/x265),
+gets its metadata and colour profile copied across, is signed with Content
+Credentials (C2PA) that chain to any provenance already in the TIFF, and then
+replaces the TIFF.
 
 Drop TIFFs (or folders) onto the app, set it as an "Open With" target in
 Capture One / Lightroom, or run it from a terminal:
 
     python tiff_to_jpegli.py [--config FILE] PATH [PATH ...]
+    python tiff_to_heif.py   [--config FILE] PATH [PATH ...]
 
 Settings are read from a TOML file next to the program with the same name
 (TIFF-to-JPEGli.exe -> TIFF-to-JPEGli.toml). See tiff_to_jpegli.example.toml.
@@ -34,13 +36,17 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
-APP_NAME = "TIFF-to-JPEGli"
+APP_NAME = "TIFF-to-JPEGli"  # main() switches this to "TIFF-to-HEIF" for the HEIF build
 OS_TYPE = platform.system()
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if OS_TYPE == "Windows" else 0
 TIFF_SUFFIXES = {".tif", ".tiff"}
 ORIGINAL_MODES = {"delete", "recycle", "keep"}
+FORMATS = {
+    "jpeg": {"extension": ".JPG", "tools": ["magick", "cjpegli", "exiftool"]},
+    "heic": {"extension": ".HEIC", "tools": ["magick", "heif-enc", "heif-info", "exiftool"]},
+}
 
 # Running from a terminal -> messages go to the console. Launched from
 # Explorer, Capture One or Automator -> there's no console, so use dialogs.
@@ -49,11 +55,16 @@ INTERACTIVE = sys.stderr is not None and sys.stderr.isatty()
 DEFAULT_CONFIG = {
     "author": "",
     "workers": 0,
-    "encoding": {
+    "sharpen": [],
+    "jpeg": {
         "small_image_mp": 28,
         "small": {"quality": 87, "subsampling": "444"},
         "large": {"quality": 84, "subsampling": "420"},
-        "unsharp": [],
+    },
+    "heic": {
+        "quality": 57,
+        "bit_depth": 10,
+        "sharp_yuv": True,
     },
     "metadata": {
         # These bodies don't record FocalLengthIn35mmFormat themselves.
@@ -68,14 +79,15 @@ DEFAULT_CONFIG = {
         "timestamp_url": "",
     },
     "output": {
-        "extension": ".JPG",
+        "format": "",
+        "extension": "",
         "original": "delete",
     },
 }
 # Tables whose keys are user data rather than settings: replaced, not merged.
 FREE_FORM_TABLES = {"crop_factors"}
 
-log = logging.getLogger(APP_NAME)
+log = logging.getLogger("tiff_to_jpegli")
 
 
 class StepError(Exception):
@@ -98,7 +110,8 @@ class _FileLog(logging.LoggerAdapter):
 # --------------------------------------------------------------------------
 
 def program_path() -> Path:
-    return Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
+    # argv[0] rather than __file__, so tiff_to_heif.py finds tiff_to_heif.toml.
+    return Path(sys.executable if getattr(sys, "frozen", False) else sys.argv[0]).resolve()
 
 
 def default_log_path() -> Path:
@@ -143,33 +156,41 @@ def merge_config(defaults: dict, overrides: dict, where: str = "") -> dict:
     return merged
 
 
-def load_config(path: Path | None) -> tuple[dict, Path | None]:
+def load_config(path: Path | None, default_format: str = "jpeg") -> tuple[dict, Path | None]:
     """Load settings from `path`, or from <program name>.toml beside the program."""
     explicit = path is not None
     path = path or program_path().with_suffix(".toml")
-    if not path.is_file():
-        if explicit:
-            raise ConfigError(f"Config file not found: {path}")
-        return copy.deepcopy(DEFAULT_CONFIG), None
-    try:
-        with open(path, "rb") as f:
-            cfg = merge_config(DEFAULT_CONFIG, tomllib.load(f))
-    except tomllib.TOMLDecodeError as e:
-        raise ConfigError(f"{path.name}: {e}") from e
-    except ConfigError as e:
-        raise ConfigError(f"{path.name}: {e}") from e
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    if path.is_file():
+        try:
+            with open(path, "rb") as f:
+                cfg = merge_config(DEFAULT_CONFIG, tomllib.load(f))
+        except (tomllib.TOMLDecodeError, ConfigError) as e:
+            raise ConfigError(f"{path.name}: {e}") from e
+    elif explicit:
+        raise ConfigError(f"Config file not found: {path}")
+    else:
+        path = None
 
-    if cfg["output"]["original"] not in ORIGINAL_MODES:
-        raise ConfigError(f"{path.name}: output.original must be one of {sorted(ORIGINAL_MODES)}")
+    where = f"{path.name}: " if path else ""
+    out = cfg["output"]
+    out["format"] = (out["format"] or default_format).lower()
+    if out["format"] not in FORMATS:
+        raise ConfigError(f"{where}output.format must be one of {sorted(FORMATS)}")
+    out["extension"] = out["extension"] or FORMATS[out["format"]]["extension"]
+    if out["original"] not in ORIGINAL_MODES:
+        raise ConfigError(f"{where}output.original must be one of {sorted(ORIGINAL_MODES)}")
+    if int(cfg["heic"]["bit_depth"]) not in (8, 10):
+        raise ConfigError(f"{where}heic.bit_depth must be 8 or 10")
     # Key/cert paths are relative to the config file.
     for key in ("private_key", "sign_cert"):
-        if cfg["c2pa"][key]:
+        if cfg["c2pa"][key] and path:
             cfg["c2pa"][key] = str((path.parent / Path(cfg["c2pa"][key]).expanduser()).resolve())
     return cfg, path
 
 
 def missing_tools(cfg: dict) -> list[str]:
-    tools = ["magick", "cjpegli", "exiftool"]
+    tools = list(FORMATS[cfg["output"]["format"]]["tools"])
     if cfg["c2pa"]["enabled"]:
         tools.append("c2patool")
     missing = [t for t in tools if shutil.which(t) is None]
@@ -232,6 +253,12 @@ def retry(fn, *args, attempts: int = 8, delay: float = 0.25):
             time.sleep(delay * attempt)
 
 
+def discard(path: Path) -> None:
+    """Delete a temp file now to free disk space; the temp folder cleanup retries later."""
+    with contextlib.suppress(OSError):
+        retry(path.unlink)
+
+
 def read_tags(path: Path, tags: list[str]) -> dict:
     out = run(["exiftool", "-j", "-n", *[f"-{t}" for t in tags], path], "ExifTool (read)")
     try:
@@ -240,13 +267,27 @@ def read_tags(path: Path, tags: list[str]) -> dict:
         return {}
 
 
-def choose_encoding(megapixels: float | None, enc: dict) -> tuple[int, str]:
+def choose_encoding(megapixels: float | None, jpeg: dict) -> tuple[int, str]:
     """Smaller images get higher quality and full-resolution colour."""
-    if megapixels is not None and megapixels < enc["small_image_mp"]:
-        tier = enc["small"]
+    if megapixels is not None and megapixels < jpeg["small_image_mp"]:
+        tier = jpeg["small"]
     else:
-        tier = enc["large"]
+        tier = jpeg["large"]
     return int(tier["quality"]), str(tier["subsampling"])
+
+
+def heic_cicp(profile_description: str | None) -> tuple[int, int]:
+    """CICP colour primaries and transfer characteristics for the HEVC stream.
+
+    Colour-managed apps use the embedded ICC profile; these codes are a hint
+    for everything else. 2 means "unspecified": the ICC profile says it all.
+    """
+    desc = (profile_description or "").lower()
+    if not desc or "srgb" in desc:
+        return 1, 13    # BT.709 primaries, sRGB transfer
+    if "dci" not in desc and ("display p3" in desc or "p3-d65" in desc):
+        return 12, 13   # P3-D65 primaries, sRGB transfer
+    return 2, 2
 
 
 def equivalent_focal_length(model, focal_length, crop_factors: dict) -> int | None:
@@ -259,22 +300,40 @@ def equivalent_focal_length(model, focal_length, crop_factors: dict) -> int | No
         return None
 
 
-def looks_like_complete_jpeg(path: Path) -> bool:
+def looks_complete(path: Path, fmt: str) -> bool:
+    """Cheap structural check before the TIFF is thrown away."""
     size = path.stat().st_size
-    if size < 4:
-        return False
     with open(path, "rb") as f:
-        start = f.read(2)
-        f.seek(-2, os.SEEK_END)
-        end = f.read(2)
-    return start == b"\xff\xd8" and end == b"\xff\xd9"
+        if fmt == "jpeg":
+            if size < 4:
+                return False
+            start = f.read(2)
+            f.seek(-2, os.SEEK_END)
+            return start == b"\xff\xd8" and f.read(2) == b"\xff\xd9"
+        # HEIC (ISO BMFF): starts with an ftyp box, and the top-level boxes
+        # add up exactly to the file size.
+        pos = 0
+        while pos < size:
+            f.seek(pos)
+            header = f.read(16)
+            if len(header) < 8 or (pos == 0 and header[4:8] != b"ftyp"):
+                return False
+            box = int.from_bytes(header[:4], "big")
+            if box == 1:
+                box = int.from_bytes(header[8:16], "big")
+            elif box == 0:
+                box = size - pos
+            if box < 8:
+                return False
+            pos += box
+        return pos == size > 0
 
 
 def place(src: Path, dst: Path) -> None:
     """Copy the finished file next to dst, then swap it in in one step.
 
-    Viewers and Capture One never see a half-written JPEG, and an existing
-    JPEG is only replaced once the new one is complete.
+    Viewers and Capture One never see a half-written file, and an existing
+    output is only replaced once the new one is complete.
     """
     staged = dst.with_name(f".{dst.name}.part")
     shutil.copyfile(src, staged)
@@ -354,6 +413,66 @@ def dispose_original(tiff: Path, mode: str, flog) -> None:
 # Pipeline
 # --------------------------------------------------------------------------
 
+def sharpen_args(cfg: dict) -> list[str]:
+    args = []
+    for mask in cfg["sharpen"]:
+        args += ["-unsharp", mask]
+    return args
+
+
+def encode_jpeg(tiff: Path, dest: Path, megapixels: float | None, metadata: list,
+                cfg: dict, work: Path, flog) -> None:
+    # First page of the TIFF -> 16-bit PNM (alpha dropped; jpegli can't use it)
+    pnm = work / "image.pnm"
+    run(["magick", f"{tiff}[0]", "-alpha", "off", *sharpen_args(cfg), pnm], "ImageMagick")
+
+    quality, subsampling = choose_encoding(megapixels, cfg["jpeg"])
+    mp = f"{megapixels:.1f} MP" if megapixels is not None else "unknown size"
+    flog.info("⚙️ Encoding with jpegli (%s -> q%d, %s)...", mp, quality, subsampling)
+    run(["cjpegli", pnm, dest, "-q", quality, f"--chroma_subsampling={subsampling}"], "cjpegli")
+    discard(pnm)  # ~100-250 MB
+
+    flog.info("📝 Copying metadata...")
+    run(["exiftool", *metadata, "-overwrite_original", dest], "ExifTool (copy metadata)")
+
+
+def encode_heic(tiff: Path, dest: Path, profile: str | None, gray: bool, metadata: list,
+                cfg: dict, work: Path, flog) -> None:
+    """Encode the way iPhones lay out their HEICs, which every reader handles.
+
+    * The TIFF's ICC profile in a single colour box. Writing a second (nclx)
+      box as well confuses some readers.
+    * YCbCr with the BT.601 matrix at full range. Windows' HEIF decoder
+      ignores the signalled matrix in 8-bit files and always assumes BT.601,
+      so any other matrix shifts the colours there.
+    * Metadata is written into the intermediate PNG and heif-enc carries it
+      across. Editing the HEIC with ExifTool instead leaves it in a layout that
+      c2patool 0.9.x then corrupts while signing.
+    """
+    png = work / "image.png"
+    magick = ["magick", f"{tiff}[0]", "-alpha", "off"]
+    if gray:
+        magick += ["+profile", "icc"]  # a grey profile can't describe the RGB data heif-enc needs
+    magick += [*sharpen_args(cfg), "-define", "png:exclude-chunks=sRGB,gAMA,cHRM",
+               "-define", "png:compression-level=1", f"PNG48:{png}"]  # PNG48 = always 16-bit RGB
+    run(magick, "ImageMagick")
+
+    flog.info("📝 Copying metadata...")
+    run(["exiftool", *metadata, "-overwrite_original", png], "ExifTool (copy metadata)")
+
+    heic = cfg["heic"]
+    primaries, transfer = heic_cicp(None if gray else profile)
+    flog.info("⚙️ Encoding HEIC (q%d, %d-bit, 4:2:0, %s)...", int(heic["quality"]),
+              int(heic["bit_depth"]), profile or "no ICC profile")
+    cmd = ["heif-enc", "-q", int(heic["quality"]), "-b", int(heic["bit_depth"]),
+           "--matrix_coefficients", 6, "--colour_primaries", primaries,
+           "--transfer_characteristic", transfer, "--full_range_flag", 1]
+    if heic["sharp_yuv"]:
+        cmd += ["-C", "sharp-yuv"]  # crisper colour edges with 4:2:0
+    run(cmd + ["-o", dest, png], "heif-enc")
+    discard(png)
+
+
 def build_manifest(title: str, cfg: dict) -> dict:
     manifest = {
         "claim_generator": f"{APP_NAME}/{__version__}",
@@ -379,76 +498,69 @@ def build_manifest(title: str, cfg: dict) -> dict:
     return manifest
 
 
-def sign(jpg: Path, tiff: Path, title: str, cfg: dict, work: Path, flog) -> Path:
+def sign(encoded: Path, tiff: Path, title: str, cfg: dict, work: Path, flog) -> Path:
     """Add Content Credentials, using the TIFF (and any C2PA history in it) as the parent."""
     flog.info("🔒 Signing Content Credentials...")
     manifest = work / "manifest.json"
     manifest.write_text(json.dumps(build_manifest(title, cfg)), encoding="utf-8")
-    signed = work / f"signed{jpg.suffix}"
+    signed = work / f"signed{encoded.suffix}"
     try:
-        run(["c2patool", jpg, "-m", manifest, "-p", tiff, "-o", signed, "--force"], "c2patool")
+        run(["c2patool", encoded, "-m", manifest, "-p", tiff, "-o", signed, "--force"], "c2patool")
+        if cfg["output"]["format"] == "heic":
+            run(["heif-info", signed], "Reading back the signed HEIC")
         return signed
     except StepError as e:
         if cfg["c2pa"]["required"]:
             raise
-        flog.warning("⚠️ Signing failed, keeping the unsigned JPEG: %s", e)
-        return jpg
+        flog.warning("⚠️ Signing failed, keeping the unsigned file: %s", e)
+        return encoded
 
 
 def convert(tiff: Path, cfg: dict) -> Path:
-    """Convert one TIFF and return the JPEG's path. Raises StepError on failure."""
+    """Convert one TIFF and return the output's path. Raises StepError on failure."""
     flog = _FileLog(log, {"file": tiff.name})
-    enc = cfg["encoding"]
+    fmt = cfg["output"]["format"]
     out = tiff.with_suffix(cfg["output"]["extension"])
     flog.info("🔄 Converting %s", tiff)
 
-    tags = read_tags(tiff, ["ImageWidth", "ImageHeight", "Model", "FocalLength"])
+    tags = read_tags(tiff, ["ImageWidth", "ImageHeight", "Model", "FocalLength",
+                            "ProfileDescription", "SamplesPerPixel"])
     try:
         megapixels = float(tags["ImageWidth"]) * float(tags["ImageHeight"]) / 1_000_000
     except (KeyError, TypeError, ValueError):
         megapixels = None
-    quality, subsampling = choose_encoding(megapixels, enc)
+    gray = str(tags.get("SamplesPerPixel", 3)) in ("1", "2")
+
+    # Metadata + colour profile (and 35mm-equivalent focal length if needed)
+    metadata = ["-TagsFromFile", tiff, "-all:all"]
+    if not (gray and fmt == "heic"):
+        metadata.append("-icc_profile")
     focal_35mm = equivalent_focal_length(tags.get("Model"), tags.get("FocalLength"),
                                          cfg["metadata"]["crop_factors"])
+    if focal_35mm:
+        flog.info("🔭 %s: setting 35mm-equivalent focal length to %d mm", tags["Model"], focal_35mm)
+        metadata.append(f"-FocalLengthIn35mmFormat={focal_35mm}")
 
     # Work in a private temp folder rather than next to the TIFF, so OneDrive,
     # Capture One and antivirus don't grab (and lock) the intermediate files.
     with tempfile.TemporaryDirectory(prefix="tiff2jpegli-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
-        pnm = work / "image.pnm"
-        jpg = work / out.name
+        encoded = work / out.name
+        if fmt == "jpeg":
+            encode_jpeg(tiff, encoded, megapixels, metadata, cfg, work, flog)
+        else:
+            encode_heic(tiff, encoded, tags.get("ProfileDescription"), gray, metadata, cfg, work, flog)
 
-        # 1. First page of the TIFF -> 16-bit PNM (alpha dropped; jpegli can't use it)
-        magick = ["magick", f"{tiff}[0]", "-alpha", "off"]
-        for mask in enc["unsharp"]:
-            magick += ["-unsharp", mask]
-        run(magick + [pnm], "ImageMagick")
-
-        # 2. Encode
-        mp = f"{megapixels:.1f} MP" if megapixels is not None else "unknown size"
-        flog.info("⚙️ Encoding with jpegli (%s -> q%d, %s)...", mp, quality, subsampling)
-        run(["cjpegli", pnm, jpg, "-q", quality, f"--chroma_subsampling={subsampling}"], "cjpegli")
-        with contextlib.suppress(OSError):  # frees ~100-250 MB now; cleanup retries later
-            retry(pnm.unlink)
-
-        # 3. Metadata + colour profile (and 35mm-equivalent focal length if needed)
-        flog.info("📝 Copying metadata...")
-        cmd = ["exiftool", "-TagsFromFile", tiff, "-all:all", "-icc_profile"]
-        if focal_35mm:
-            flog.info("🔭 %s: setting 35mm-equivalent focal length to %d mm", tags["Model"], focal_35mm)
-            cmd.append(f"-FocalLengthIn35mmFormat={focal_35mm}")
-        run(cmd + ["-overwrite_original", jpg], "ExifTool (copy metadata)")
-
-        # 4. Content Credentials. This must be the last change to the file's
-        #    contents: editing the JPEG afterwards would break the signature.
+        # Content Credentials. This must be the last change to the file's
+        # contents: editing it afterwards would break the signature.
         if cfg["c2pa"]["enabled"]:
-            jpg = sign(jpg, tiff, out.name, cfg, work, flog)
+            encoded = sign(encoded, tiff, out.name, cfg, work, flog)
 
-        if not looks_like_complete_jpeg(jpg):
-            raise StepError("the finished JPEG looks truncated")
-        place(jpg, out)
+        if not looks_complete(encoded, fmt):
+            raise StepError(f"the finished {out.suffix} looks truncated")
+        place(encoded, out)
 
-    # 5. File-system only from here on (doesn't touch the bytes, so the signature stays valid).
+    # File-system only from here on (doesn't touch the bytes, so the signature stays valid).
     try:
         run(["exiftool", "-FileCreateDate<DateTimeOriginal", "-FileModifyDate<DateTimeOriginal",
              "-overwrite_original", out], "ExifTool (file dates)")
@@ -491,7 +603,11 @@ def collect_tiffs(paths: list[Path]) -> list[Path]:
     return list(unique.values())
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, app_name: str = "TIFF-to-JPEGli",
+         default_format: str = "jpeg") -> int:
+    global APP_NAME
+    APP_NAME = app_name
+
     parser = argparse.ArgumentParser(prog=APP_NAME, description=__doc__.split("\n\n")[0])
     parser.add_argument("paths", nargs="*", type=Path, help="TIFF files or folders")
     parser.add_argument("--config", type=Path, help="settings file (default: <program>.toml beside the program)")
@@ -503,7 +619,7 @@ def main(argv: list[str] | None = None) -> int:
     log.info("🚀 %s %s started with %s", APP_NAME, __version__, [str(p) for p in args.paths])
 
     try:
-        cfg, cfg_path = load_config(args.config)
+        cfg, cfg_path = load_config(args.config, default_format)
     except ConfigError as e:
         notify(f"{APP_NAME}: settings problem", str(e))
         return 2

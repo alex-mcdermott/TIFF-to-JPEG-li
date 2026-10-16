@@ -1,7 +1,8 @@
 # TIFF-to-JPEGli
 
-Turn the 16-bit TIFFs you export from Capture One or Lightroom into JPEGs that
-are a fraction of the size and still look like the TIFF.
+Turn the 16-bit TIFFs you export from Capture One or Lightroom into JPEGs (or
+[HEICs](#tiff-to-heif)) that are a fraction of the size and still look like
+the TIFF.
 
 Drop TIFFs onto the app (or make it the "open with" step of an export) and each one is:
 
@@ -30,11 +31,12 @@ These command-line tools must be on your `PATH`:
 | `cjpegli` | encoding | [libjxl releases](https://github.com/libjxl/libjxl/releases) (`jxl-x64-windows-static.zip`) |
 | `exiftool` | metadata | [ExifTool](https://exiftool.org) (`winget install OliverBetz.ExifTool`) |
 | `c2patool` | Content Credentials (optional) | [c2pa-rs releases](https://github.com/contentauth/c2pa-rs/releases) |
+| `heif-enc`, `heif-info` | HEIC output only | [libheif](https://github.com/strukturag/libheif): on Windows via [MSYS2](https://www.msys2.org) (`pacman -S mingw-w64-x86_64-libheif`, then add `C:\msys64\mingw64\bin` to `PATH`) |
 
-On macOS: `brew install imagemagick jpeg-xl exiftool c2patool`.
+On macOS: `brew install imagemagick jpeg-xl exiftool c2patool libheif`.
 
-Tested with ImageMagick 7.1.2, ExifTool 13.33 and c2patool 0.9.12. Running
-from source needs Python 3.11 or newer.
+Tested with ImageMagick 7.1.2, ExifTool 13.33, c2patool 0.9.12 and libheif
+1.20.2. Running from source needs Python 3.11 or newer.
 
 ## Using it
 
@@ -67,6 +69,8 @@ and their TIFFs are left untouched. Details go to a log:
 - Windows: `%LOCALAPPDATA%\TIFF-to-JPEGli\TIFF-to-JPEGli.log`
 - macOS: `~/Library/Logs/TIFF-to-JPEGli/TIFF-to-JPEGli.log`
 
+(`TIFF-to-HEIF` logs to the same places under its own name.)
+
 > **Heads-up:** by default the TIFF is **permanently deleted** once its JPEG is
 > safely written. Set `original = "recycle"` or `"keep"` if you'd rather not.
 
@@ -79,11 +83,14 @@ reads `tiff_to_jpegli.toml`. You can also pass `--config FILE`.
 
 ```toml
 author = "Your Name"
+sharpen = []            # optional output sharpening passes
 
-[encoding]
+[jpeg]
 small = { quality = 87, subsampling = "444" }
 large = { quality = 84, subsampling = "420" }
-unsharp = []            # optional output sharpening passes
+
+[heic]
+quality = 57
 
 [c2pa]
 private_key = "c2pa-keys/signer.key"
@@ -105,14 +112,48 @@ certificate, and viewers show the signer as "C2PA Test Signing Cert".
 [docs/content-credentials.md](docs/content-credentials.md) explains how to make
 your own certificate with `scripts/make-signing-cert.sh`.
 
+## TIFF to HEIF
+
+`TIFF-to-HEIF.exe` (or `tiff_to_heif.py`) runs the same pipeline but writes
+10-bit HEICs with libheif/x265. It has the same settings, Content Credentials
+and safe replacement. It reads `TIFF-to-HEIF.toml`, and its quality is set
+under `[heic]`.
+
+HEIC colour is easy to get wrong because every decoder handles the colour
+signalling differently. The layout used here was checked against libheif (used
+by XnView, GIMP and ImageMagick), Windows' own decoder (Photos, Explorer) and a
+real iPhone HEIC:
+
+- **One colour box holding the TIFF's ICC profile**, as iPhones write it.
+  Colour-managed apps use the profile, so Display P3, Adobe RGB and ProPhoto
+  exports all display correctly.
+- **YCbCr with the BT.601 matrix at full range**, the JPEG and iPhone
+  convention.
+- **10-bit.** Windows' decoder ignores the signalled matrix in *8-bit* HEICs
+  (and AVIFs) and guesses one from the ICC profile, which is only right for
+  Display P3. In 10-bit files it reads the matrix correctly every time.
+- **Metadata goes in before encoding.** EXIF and XMP are written into the
+  intermediate PNG, and heif-enc carries them across. Editing the HEIC
+  afterwards with ExifTool leaves it in a form that c2patool 0.9 corrupts
+  while signing. Each signed HEIC is read back to check it still opens.
+
+The test details are in [docs/heic-colour.md](docs/heic-colour.md).
+
+**Is HEIC smaller?** Not by much. Scored with
+[SSIMULACRA 2](https://github.com/cloudinary/ssimulacra2) against the TIFF,
+HEICs that match the JPEG converter's quality came out between 7% smaller
+and 2% larger than the jpegli JPEG (that takes HEIC quality ≈43–52). The
+default `quality = 57` scores well above the JPEGs (about 85 against 74–80), and its files
+are 1.4–3.9× their size. Lower it to around 48 for JPEG-like quality.
+
 ## TIFF to AVIF
 
 [`avif/tiff_to_avif.ps1`](avif/tiff_to_avif.ps1) is a PowerShell sibling that
 makes 10-bit AVIFs with `avifenc` ([libavif](https://github.com/AOMediaCodec/libavif/releases)).
-Files are smaller still, but fewer apps and websites accept AVIF than JPEG, and
-this script doesn't add Content Credentials. sRGB and Display P3 images keep
-their profile and get matching CICP colour tags. Other profiles (Adobe RGB,
-ProPhoto) are converted to sRGB first. Settings are at the top of the script.
+Fewer apps and websites accept AVIF than JPEG or HEIC, and this script doesn't
+add Content Credentials. sRGB and Display P3 images keep their profile and get
+matching CICP colour tags. Other profiles (Adobe RGB, ProPhoto) are converted
+to sRGB first. Settings are at the top of the script.
 
 ```powershell
 pwsh -File avif\tiff_to_avif.ps1 photo.tif
@@ -122,7 +163,7 @@ pwsh -File avif\tiff_to_avif.ps1 photo.tif
 
 ```powershell
 pip install pyinstaller
-.\build.ps1          # -> dist\TIFF-to-JPEGli.exe
+.\build.ps1          # -> dist\TIFF-to-JPEGli.exe and dist\TIFF-to-HEIF.exe
 .\build.ps1 -Avif    # also dist\TIFF-to-AVIF.exe (Install-Module ps2exe first)
 ```
 
