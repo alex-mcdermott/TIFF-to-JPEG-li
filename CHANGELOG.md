@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.1 (2026-10-16)
+
+- HEIC and AVIF: Display P3 images are now 8-bit (`bit_depth = "auto"`, the
+  new default). 10-bit files showed a faint green tint in libheif-based
+  viewers such as XnView. 8-bit P3 with BT.601 is the iPhone layout, which
+  XnView and Windows both decode exactly. Other profiles stay 10-bit, because
+  Windows mis-decodes them at 8-bit.
+- AVIF: Display P3 now uses the BT.601 matrix (CICP 12/13/6).
+- Documented that XnView MP clips lossy Display P3 JPEG XL to sRGB (an XnView
+  bug; the files are correct).
+
 ## 2.2.0 (2026-10-16)
 
 **New: TIFF-to-JXL**, lossy JPEG XL output on the same engine (`cjxl`).

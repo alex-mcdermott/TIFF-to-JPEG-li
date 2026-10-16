@@ -37,7 +37,7 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-__version__ = "2.1.0"
+__version__ = "2.2.1"
 
 APP_NAME = "TIFF-to-JPEGli"  # main() switches this for the HEIF and JXL builds
 OS_TYPE = platform.system()
@@ -67,7 +67,7 @@ DEFAULT_CONFIG = {
     },
     "heic": {
         "quality": 57,
-        "bit_depth": 10,
+        "bit_depth": "auto",
         "sharp_yuv": True,
     },
     "jxl": {
@@ -192,8 +192,8 @@ def load_config(path: Path | None, default_format: str = "jpeg") -> tuple[dict, 
     out["extension"] = out["extension"] or FORMATS[out["format"]]["extension"]
     if out["original"] not in ORIGINAL_MODES:
         raise ConfigError(f"{where}output.original must be one of {sorted(ORIGINAL_MODES)}")
-    if int(cfg["heic"]["bit_depth"]) not in (8, 10):
-        raise ConfigError(f"{where}heic.bit_depth must be 8 or 10")
+    if str(cfg["heic"]["bit_depth"]).lower() not in ("8", "10", "auto"):
+        raise ConfigError(f'{where}heic.bit_depth must be 8, 10 or "auto"')
     for key in ("small_distance", "large_distance"):
         if not 0 < float(cfg["jxl"][key]) <= 25:
             raise ConfigError(f"{where}jxl.{key} must be above 0 and at most 25")
@@ -305,6 +305,19 @@ def heic_cicp(profile_description: str | None) -> tuple[int, int]:
     if "dci" not in desc and ("display p3" in desc or "p3-d65" in desc):
         return 12, 13   # P3-D65 primaries, sRGB transfer
     return 2, 2
+
+
+def heic_bit_depth(setting, profile_description: str | None) -> int:
+    """"auto": 8-bit for Display P3, 10-bit for everything else.
+
+    8-bit Display P3 with BT.601 is the iPhone layout, which every decoder
+    tested gets exactly right. libheif-based viewers such as XnView tint 10-bit
+    files slightly green when reducing them to 8 bits for display. Other 8-bit
+    profiles aren't safe, though: Windows then guesses the YCbCr matrix wrongly.
+    """
+    if str(setting).lower() == "auto":
+        return 8 if heic_cicp(profile_description)[0] == 12 else 10
+    return int(setting)
 
 
 def equivalent_focal_length(model, focal_length, crop_factors: dict) -> int | None:
@@ -480,17 +493,20 @@ def encode_heic(tiff: Path, dest: Path, profile: str | None, gray: bool, metadat
     * The TIFF's ICC profile in a single colour box. Writing a second (nclx)
       box as well confuses some readers.
     * YCbCr with the BT.601 matrix at full range. Windows' HEIF decoder
-      ignores the signalled matrix in 8-bit files and always assumes BT.601,
-      so any other matrix shifts the colours there.
+      ignores the signalled matrix in 8-bit files and guesses one from the
+      ICC profile; BT.601 is its guess for Display P3.
+    * 8-bit for Display P3 and 10-bit otherwise (see heic_bit_depth).
     """
     png = work / "image.png"
     png_with_metadata(tiff, png, gray, metadata, cfg, flog)
 
     heic = cfg["heic"]
-    primaries, transfer = heic_cicp(None if gray else profile)
+    profile = None if gray else profile
+    primaries, transfer = heic_cicp(profile)
+    bit_depth = heic_bit_depth(heic["bit_depth"], profile)
     flog.info("⚙️ Encoding HEIC (q%d, %d-bit, 4:2:0, %s)...", int(heic["quality"]),
-              int(heic["bit_depth"]), profile or "no ICC profile")
-    cmd = ["heif-enc", "-q", int(heic["quality"]), "-b", int(heic["bit_depth"]),
+              bit_depth, profile or "no ICC profile")
+    cmd = ["heif-enc", "-q", int(heic["quality"]), "-b", bit_depth,
            "--matrix_coefficients", 6, "--colour_primaries", primaries,
            "--transfer_characteristic", transfer, "--full_range_flag", 1]
     if heic["sharp_yuv"]:

@@ -30,9 +30,11 @@ large = { quality = 84, subsampling = "420" }
 
 [heic]
 quality = 57
-# 10-bit decodes correctly everywhere we tested. 8-bit is what iPhones write,
-# but Windows decodes 8-bit HEICs with the wrong colours unless they're Display P3.
-bit_depth = 10
+# 8, 10 or "auto". "auto" = 8-bit for Display P3 (the iPhone layout, right in
+# every decoder tested) and 10-bit for anything else, because Windows decodes
+# other 8-bit HEICs with the wrong colours. 10-bit P3 files look slightly green
+# in libheif-based viewers such as XnView.
+bit_depth = "auto"
 # Sharper colour edges with 4:2:0 (needs a heif-enc built with libsharpyuv).
 sharp_yuv = true
 

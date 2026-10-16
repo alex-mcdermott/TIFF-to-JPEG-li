@@ -138,6 +138,12 @@ Things to know:
 
 - **Support varies more than for JPEG.** Use the [platform test
   set](#testing-on-other-platforms) before relying on it.
+- **XnView MP clips Display P3 JPEG XL to sRGB.** Lossy JXLs store colour in
+  JPEG XL's own perceptual space, and XnView (1.10.5, and [since
+  1.6.2](https://newsgroup.xnview.com/viewtopic.php?p=197408)) converts them
+  to sRGB instead of P3. The files are fine: libjxl decodes them in full P3,
+  and lossless P3 JXLs show correctly in XnView. cjxl 0.10 can't write lossy
+  files without the perceptual colour space.
 - **Windows' JPEG XL extension** returns Display P3 files *without* their
   colour profile, so apps that rely on it may show them oversaturated. For
   other profiles it converts to sRGB, which is correct but clips the wider
@@ -165,9 +171,14 @@ real iPhone HEIC:
   exports all display correctly.
 - **YCbCr with the BT.601 matrix at full range**, the JPEG and iPhone
   convention.
-- **10-bit.** Windows' decoder ignores the signalled matrix in *8-bit* HEICs
-  (and AVIFs) and guesses one from the ICC profile, which is only right for
-  Display P3. In 10-bit files it reads the matrix correctly every time.
+- **8-bit for Display P3, 10-bit for everything else** (`bit_depth = "auto"`).
+  Windows' decoder ignores the signalled matrix in *8-bit* HEICs (and AVIFs)
+  and guesses one from the ICC profile, a guess that's only right for Display
+  P3 with BT.601, the iPhone layout. 10-bit files it decodes correctly every
+  time. But libheif-based viewers such as XnView tint 10-bit files very
+  slightly green (about +0.3 green, −0.4 red and blue) when reducing them
+  for display. So P3 files use the 8-bit iPhone layout, which is exact in
+  both, and others stay 10-bit.
 - **Metadata goes in before encoding.** EXIF and XMP are written into the
   intermediate PNG, and heif-enc carries them across. Editing the HEIC
   afterwards with ExifTool leaves it in a form that c2patool 0.9 corrupts

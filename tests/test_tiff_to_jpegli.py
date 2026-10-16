@@ -51,6 +51,17 @@ def test_heic_cicp(profile, expected):
     assert t.heic_cicp(profile) == expected
 
 
+@pytest.mark.parametrize("setting, profile, expected", [
+    ("auto", "Display P3", 8),
+    ("auto", "sRGB IEC61966-2.1", 10),
+    ("auto", None, 10),
+    (10, "Display P3", 10),
+    ("8", "sRGB IEC61966-2.1", 8),
+])
+def test_heic_bit_depth(setting, profile, expected):
+    assert t.heic_bit_depth(setting, profile) == expected
+
+
 @pytest.mark.parametrize("model, focal, expected", [
     ("Canon EOS M50", 32, 51),
     ("Canon EOS M3", "15.0", 24),

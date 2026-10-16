@@ -47,9 +47,31 @@ P3 ICC profile as the only colour box on the main image, and BT.601. libheif
 and Windows decode it identically (0.3 % mean difference). Windows' guessing
 is tuned for exactly that layout.
 
+## Viewing through XnView MP
+
+XnView MP decodes HEIC and AVIF with libheif, then reduces them to 8 bits for
+display. With 10-bit files that reduction tints the picture very slightly
+green. Measured on a 40 MP X-T5 photo against its TIFF, in XnView:
+
+| File | Red | Green | Blue |
+|---|---|---|---|
+| HEIC 10-bit | −0.40 | +0.33 | −0.49 |
+| HEIC 8-bit | +0.01 | −0.01 | +0.04 |
+| AVIF 10-bit | −0.34 | +0.23 | −0.41 |
+| AVIF 8-bit | +0.15 | +0.15 | +0.19 |
+
+(Average difference in 8-bit levels. Decoded at full precision, the 10-bit
+files themselves are within 0.1 of the TIFF on every channel.)
+
+For comparison, a jpegli JPEG decoded by libjpeg-turbo (as in XnView and most
+apps) comes out about +0.4 red / +0.5 blue. jpegli's own decoder reproduces
+the TIFF exactly.
+
 ## What the converter writes
 
-- 10-bit by default, which every decoder above gets right.
+- 8-bit for Display P3, the iPhone layout, which XnView and Windows both decode
+  exactly. 10-bit for every other profile, because Windows decodes those
+  wrongly at 8-bit (see above). XnView shows them with the faint tint.
 - BT.601, full range: the iPhone and JPEG convention, and the default that
   decoders fall back to when a file says nothing.
 - The TIFF's own ICC profile in a single `prof` box, as iPhones write it.

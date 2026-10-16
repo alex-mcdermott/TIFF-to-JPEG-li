@@ -24,8 +24,10 @@ param(
 
 # ===== SETTINGS =====
 $Quality  = 84          # avifenc quality (0-100)
-$BitDepth = 10          # AVIF bit depth. Keep 10: Windows decodes 8-bit AVIFs with the wrong
-                        # YCbCr matrix for most colour profiles (10-bit is always right).
+$BitDepth = "auto"      # 8, 10 or "auto": 8-bit for Display P3, 10-bit otherwise.
+                        # Windows guesses the YCbCr matrix of 8-bit AVIFs from the profile and
+                        # only gets P3 + BT.601 right; libheif-based viewers (XnView) tint
+                        # 10-bit files slightly green when showing them.
 $Speed    = 6           # avifenc speed (0 = slowest/smallest, 10 = fastest)
 $Yuv      = "420"       # chroma subsampling: 444, 422 or 420
 
@@ -39,8 +41,8 @@ $Profiles = @{
 }
 # CICP = colour primaries / transfer characteristics / matrix coefficients
 $Cicp = @{
-  sRGB      = "1/13/1"     # BT.709 primaries, sRGB transfer
-  DisplayP3 = "12/13/1"    # P3-D65 primaries, sRGB transfer
+  sRGB      = "1/13/1"     # BT.709 primaries, sRGB transfer, BT.709 matrix
+  DisplayP3 = "12/13/6"    # P3-D65 primaries, sRGB transfer, BT.601 matrix (as iPhones use)
 }
 # ====================
 
@@ -116,8 +118,10 @@ function Convert-File([string]$inPath) {
   }
 
   # 3) PNG -> AVIF
+  $depth = if ("$BitDepth" -ne "auto") { $BitDepth } elseif ($target -eq "DisplayP3") { 8 } else { 10 }
+  Write-Host "  $depth-bit"
   $avifArgs = @(
-    "-q", $Quality, "-s", $Speed, "--depth", $BitDepth, "--yuv", $Yuv,
+    "-q", $Quality, "-s", $Speed, "--depth", $depth, "--yuv", $Yuv,
     "--range", "full", "--jobs", "all", "--cicp", $Cicp[$target]
   )
   if ($target -eq "sRGB" -and (Test-Path -LiteralPath $Profiles.sRGB)) {
