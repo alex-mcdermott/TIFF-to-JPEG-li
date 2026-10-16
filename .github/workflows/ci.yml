@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pytest
+      # The end-to-end tests skip themselves here: the image tools aren't installed.
+      - run: python -m pytest -v tests
+
+  build-windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pyinstaller
+      - run: pyinstaller --noconfirm tiff_to_jpegli.spec
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TIFF-to-JPEGli-windows
+          path: |
+            dist/TIFF-to-JPEGli.exe
+            tiff_to_jpegli.example.toml

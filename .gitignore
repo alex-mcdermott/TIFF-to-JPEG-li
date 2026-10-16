@@ -1,0 +1,35 @@
+# Build output
+build/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Personal settings (copy tiff_to_jpegli.example.toml to make one)
+*.toml
+!tiff_to_jpegli.example.toml
+!pyproject.toml
+
+# Signing keys and certificates: never commit these
+*.key
+*.pem
+*.pk8
+*.p12
+*.pfx
+*.srl
+c2pa-keys/
+
+# Images
+*.tif
+*.tiff
+*.jpg
+*.JPG
+*.avif
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.claude/

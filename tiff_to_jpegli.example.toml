@@ -1,0 +1,58 @@
+# TIFF-to-JPEGli settings.
+#
+# Copy this file next to the program and give it the program's name:
+#   TIFF-to-JPEGli.exe   ->  TIFF-to-JPEGli.toml
+#   tiff_to_jpegli.py    ->  tiff_to_jpegli.toml
+# Every setting is optional; anything left out uses the default shown here.
+#
+# Want two variants (e.g. a sharpened one)? Copy the .exe under a new name
+# and give it its own .toml. No rebuild needed.
+
+# Your name, recorded as the author in the Content Credentials. Blank = none.
+author = ""
+
+# How many files to convert at once. 0 = automatic (half your CPU threads, max 8).
+workers = 0
+
+[encoding]
+# Images under this many megapixels use the "small" settings (higher quality,
+# no chroma subsampling); everything else uses "large".
+small_image_mp = 28
+small = { quality = 87, subsampling = "444" }
+large = { quality = 84, subsampling = "420" }
+
+# Optional output sharpening: ImageMagick -unsharp passes ("radiusxsigma+amount+threshold"),
+# applied at 16-bit before encoding. Example of a fine-edge pass plus a "clarity" pass:
+#   unsharp = ["0x0.5+0.35+0.03", "0x2.0+0.4+0"]
+unsharp = []
+
+[metadata]
+# Cameras that don't record a 35mm-equivalent focal length themselves.
+# This list replaces the default list entirely.
+crop_factors = { "Canon EOS M50" = 1.6, "Canon EOS M3" = 1.6 }
+
+[c2pa]
+# Add Content Credentials (needs c2patool).
+enabled = true
+
+# If signing fails: true = keep the TIFF and discard the JPEG,
+#                   false = keep the JPEG without credentials.
+required = false
+
+# Your signing key and certificate chain, relative to this file. If blank,
+# c2patool's built-in *test* certificate is used, and viewers will show the signer
+# as "C2PA Test Signing Cert". See docs/content-credentials.md to make your own.
+private_key = ""
+sign_cert = ""
+alg = "es256"
+
+# Optional RFC 3161 timestamp server, so signatures stay valid after the
+# certificate expires, e.g. "http://timestamp.digicert.com". Needs internet.
+timestamp_url = ""
+
+[output]
+extension = ".JPG"
+
+# What happens to the TIFF after a successful conversion:
+# "delete" (permanent), "recycle" (Recycle Bin / Trash) or "keep".
+original = "delete"
