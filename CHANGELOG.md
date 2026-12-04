@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.3.1 (2026-12-04)
+
+macOS fixes, from following the macOS guide on a Mac (macOS 26.6).
+
+- **Finder Quick Actions now appear under Quick Actions.** The workflows the
+  installer wrote lacked the metadata Automator saves, so Finder listed them
+  only under Services. The installer now also switches them on (new Quick
+  Actions start switched off) and refreshes Finder's menu; `--uninstall`
+  removes that setting again.
+- No more second, vague error after a failure: the Quick Actions and apps no
+  longer pass the script's exit code to Automator / AppleScript, which added
+  "The action 'Run Shell Script' encountered an error" or "The command exited
+  with a non-zero status". They also say so if Python is older than 3.11.
+- The apps get a bundle identifier (and are re-signed), so macOS remembers the
+  folder access you give them.
+- Created dates on macOS are set directly instead of through Apple's
+  `setfile`, so the Xcode command-line tools aren't needed, there's no "install
+  the developer tools?" prompt, and a created date can also move forward.
+- HEIC: 8-bit (Display P3) output works with libheif 1.21+, whose `heif-enc`
+  no longer accepts `-b 8`.
+- Content Credentials name TIFF-to-JPEGli as the claim generator with
+  c2patool 0.2x too (it ignored the old `claim_generator` field).
+- README: `cjpegli` isn't in Homebrew's `jpeg-xl`; the guide now builds it from
+  google/jpegli. Corrected the Quick Action and Xcode notes, and how to run the
+  tests with Homebrew's Python.
+- Tests: the colour tests run on macOS with its own profiles; the C2PA checks
+  accept c2patool 0.2x's ingredient format; new test for macOS created dates.
+
 ## 2.3.0 (2026-12-04)
 
 **New: Fix-Image-Dates** (`fix_image_dates.py`). Sets each image's modified

@@ -37,7 +37,7 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-__version__ = "2.3.0"
+__version__ = "2.3.1"
 
 APP_NAME = "TIFF-to-JPEGli"  # main() switches this for the HEIF and JXL builds
 OS_TYPE = platform.system()
@@ -428,6 +428,52 @@ def send_to_trash(path: Path) -> None:
         raise OSError("moving to the trash isn't supported on this platform")
 
 
+def set_creation_time(path: Path, timestamp: float) -> None:
+    """macOS: set a file's created date with setattrlist(2).
+
+    ExifTool writes FileCreateDate on macOS by running /usr/bin/setfile, which
+    only works with Apple's command-line developer tools installed (otherwise
+    it pops up an "install the tools?" dialog every time). This needs nothing.
+    """
+
+    class AttrList(ctypes.Structure):
+        _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_uint16),
+                    ("commonattr", ctypes.c_uint32), ("volattr", ctypes.c_uint32),
+                    ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
+                    ("forkattr", ctypes.c_uint32)]
+
+    class Timespec(ctypes.Structure):
+        _fields_ = [("tv_sec", ctypes.c_long), ("tv_nsec", ctypes.c_long)]
+
+    ATTR_BIT_MAP_COUNT, ATTR_CMN_CRTIME, FSOPT_NOFOLLOW = 5, 0x200, 1
+    libc = ctypes.CDLL("libc.dylib", use_errno=True)
+    attrs = AttrList(bitmapcount=ATTR_BIT_MAP_COUNT, commonattr=ATTR_CMN_CRTIME)
+    seconds = int(timestamp // 1)
+    when = Timespec(seconds, int((timestamp - seconds) * 1e9))
+    if libc.setattrlist(os.fsencode(path), ctypes.byref(attrs), ctypes.byref(when),
+                        ctypes.c_size_t(ctypes.sizeof(when)), ctypes.c_ulong(FSOPT_NOFOLLOW)) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(path))
+
+
+# ExifTool tags that copy the date taken to the file's dates. On macOS the
+# created date is set by sync_creation_dates() instead (see set_creation_time).
+FILE_DATE_ARGS = ["-FileModifyDate<DateTimeOriginal"]
+if OS_TYPE != "Darwin":
+    FILE_DATE_ARGS.append("-FileCreateDate<DateTimeOriginal")
+
+
+def sync_creation_dates(paths: list[Path]) -> None:
+    """macOS: make each file's created date match its (just set) modified date."""
+    if OS_TYPE != "Darwin":
+        return
+    for path in paths:
+        try:
+            set_creation_time(path, path.stat().st_mtime)
+        except OSError as e:  # e.g. a file system without creation dates
+            log.warning("[%s] ⚠️ Could not set the created date: %s", path.name, e)
+
+
 def dispose_original(tiff: Path, mode: str, flog) -> None:
     if mode == "keep":
         return
@@ -469,8 +515,10 @@ def encode_jpeg(tiff: Path, dest: Path, megapixels: float | None, metadata: list
     run(["exiftool", *metadata, "-overwrite_original", dest], "ExifTool (copy metadata)")
 
 
-def png_with_metadata(tiff: Path, png: Path, gray: bool, metadata: list, cfg: dict, flog) -> None:
-    """First page of the TIFF -> 16-bit RGB PNG carrying the TIFF's ICC profile, EXIF and XMP.
+def png_with_metadata(tiff: Path, png: Path, gray: bool, metadata: list, cfg: dict, flog,
+                      bits: int = 16) -> None:
+    """First page of the TIFF -> RGB PNG (16-bit, or 8-bit for 8-bit HEICs: libheif
+    1.21+ only takes an 8-bit HEIC from an 8-bit PNG) carrying the TIFF's ICC profile, EXIF and XMP.
 
     heif-enc and cjxl copy all three from the PNG into their output. Editing
     the HEIC/JXL afterwards isn't an option: ExifTool can't write JPEG XL, and
@@ -480,7 +528,8 @@ def png_with_metadata(tiff: Path, png: Path, gray: bool, metadata: list, cfg: di
     if gray:
         magick += ["+profile", "icc"]  # a grey profile can't describe the RGB data written here
     magick += [*sharpen_args(cfg), "-define", "png:exclude-chunks=sRGB,gAMA,cHRM",
-               "-define", "png:compression-level=1", f"PNG48:{png}"]  # PNG48 = always 16-bit RGB
+               "-define", "png:compression-level=1",
+               f"{'PNG24' if bits == 8 else 'PNG48'}:{png}"]  # always 8 / 16-bit RGB
     run(magick, "ImageMagick")
     flog.info("📝 Copying metadata...")
     run(["exiftool", *metadata, "-overwrite_original", png], "ExifTool (copy metadata)")
@@ -497,16 +546,18 @@ def encode_heic(tiff: Path, dest: Path, profile: str | None, gray: bool, metadat
       ICC profile; BT.601 is its guess for Display P3.
     * 8-bit for Display P3 and 10-bit otherwise (see heic_bit_depth).
     """
-    png = work / "image.png"
-    png_with_metadata(tiff, png, gray, metadata, cfg, flog)
-
     heic = cfg["heic"]
     profile = None if gray else profile
     primaries, transfer = heic_cicp(profile)
     bit_depth = heic_bit_depth(heic["bit_depth"], profile)
+
+    png = work / "image.png"
+    png_with_metadata(tiff, png, gray, metadata, cfg, flog, bits=8 if bit_depth == 8 else 16)
     flog.info("⚙️ Encoding HEIC (q%d, %d-bit, 4:2:0, %s)...", int(heic["quality"]),
               bit_depth, profile or "no ICC profile")
-    cmd = ["heif-enc", "-q", int(heic["quality"]), "-b", bit_depth,
+    # 8-bit comes from the 8-bit PNG itself: libheif 1.21+ only accepts -b 9-16.
+    depth_args = [] if bit_depth == 8 else ["-b", bit_depth]
+    cmd = ["heif-enc", "-q", int(heic["quality"]), *depth_args,
            "--matrix_coefficients", 6, "--colour_primaries", primaries,
            "--transfer_characteristic", transfer, "--full_range_flag", 1]
     if heic["sharp_yuv"]:
@@ -535,7 +586,9 @@ def encode_jxl(tiff: Path, dest: Path, megapixels: float | None, profile: str | 
 
 def build_manifest(title: str, cfg: dict) -> dict:
     manifest = {
-        "claim_generator": f"{APP_NAME}/{__version__}",
+        "claim_generator": f"{APP_NAME}/{__version__}",  # c2patool 0.9
+        # c2patool 0.2x ignores claim_generator and would name only itself.
+        "claim_generator_info": [{"name": APP_NAME, "version": __version__}],
         "title": title,
         "assertions": [
             {"label": "c2pa.actions", "data": {"actions": [{"action": "c2pa.converted"}]}},
@@ -630,8 +683,8 @@ def convert(tiff: Path, cfg: dict) -> Path:
 
     # File-system only from here on (doesn't touch the bytes, so the signature stays valid).
     try:
-        run(["exiftool", "-FileCreateDate<DateTimeOriginal", "-FileModifyDate<DateTimeOriginal",
-             "-overwrite_original", out], "ExifTool (file dates)")
+        run(["exiftool", *FILE_DATE_ARGS, "-overwrite_original", out], "ExifTool (file dates)")
+        sync_creation_dates([out])
     except StepError as e:
         flog.warning("⚠️ Could not set file dates: %s", e)
     copy_acl(tiff, out, flog)

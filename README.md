@@ -148,13 +148,33 @@ You need [Homebrew](https://brew.sh). If you don't have it, paste the install
 command from brew.sh into Terminal. Then run:
 
 ```sh
-brew install python imagemagick jpeg-xl exiftool c2patool
+brew install python imagemagick exiftool c2patool cmake
 ```
 
-`jpeg-xl` provides `cjpegli`, and `c2patool` is only needed for Content
-Credentials. Add `libheif` as well if you want HEIC output. The script needs
-Python 3.11 or newer; the one Homebrew installs is fine, but the
-`/usr/bin/python3` that comes with macOS is too old.
+`c2patool` is only needed for Content Credentials. Add `jpeg-xl` for JPEG XL
+output and `libheif` for HEIC. The script needs Python 3.11 or newer; the one
+Homebrew installs is fine, but the `/usr/bin/python3` that comes with macOS is
+too old.
+
+**cjpegli** isn't in Homebrew: its `jpeg-xl` stopped including it when jpegli
+moved to its own project, and libjxl publishes no Mac downloads. Build it from
+[Google's source](https://github.com/google/jpegli) instead. This takes a few
+minutes and needs Apple's command-line tools (`xcode-select --install`, if you
+haven't already):
+
+```sh
+git clone --depth 1 --recursive --shallow-submodules https://github.com/google/jpegli.git /tmp/jpegli
+cmake -S /tmp/jpegli -B /tmp/jpegli/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DBUILD_SHARED_LIBS=OFF -DJPEGLI_ENABLE_OPENEXR=OFF -DCMAKE_DISABLE_FIND_PACKAGE_GIF=ON \
+  -DCMAKE_DISABLE_FIND_PACKAGE_JPEG=ON -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON
+cmake --build /tmp/jpegli/build --target cjpegli -j
+cp /tmp/jpegli/build/tools/cjpegli "$(brew --prefix)/bin/"
+```
+
+The options build a `cjpegli` that uses only macOS's own libraries, so later
+Homebrew upgrades can't break it. (A `cjpegli` left over from an older
+Homebrew `jpeg-xl` stops working when Homebrew updates its libraries: running
+it says *Library not loaded: libjxl_threads*. Delete it and build the new one.)
 
 ### 2. Download
 
@@ -202,8 +222,8 @@ python3 ~/Applications/TIFF-to-JPEG-li/macos/install_macos.py
 This adds, for **Convert to JPEG-li** and **Apply date-time fix**:
 
 - **Finder Quick Actions:** select files, right-click → **Quick Actions** →
-  the action. If one doesn't appear, turn it on in **System Settings →
-  Keyboard → Keyboard Shortcuts → Services → Files and Folders**.
+  the action. *Convert to JPEG-li* only appears for TIFFs. If one is missing,
+  right-click a file → **Quick Actions → Customise…** and switch it on.
 - **Apps in `~/Applications`** for Capture One and Lightroom.
   **Capture One:** export recipe → **File** tab → **Open With** → *Convert to
   JPEG-li* (or *Apply date-time fix*). **Lightroom Classic:** **Export →
@@ -227,8 +247,10 @@ with `--uninstall` to remove everything it added.
    `fix_image_dates.py` instead of `tiff_to_jpegli.py`.
    ```sh
    export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-   python3 "$HOME/Applications/TIFF-to-JPEG-li/tiff_to_jpegli.py" "$@"
+   python3 "$HOME/Applications/TIFF-to-JPEG-li/tiff_to_jpegli.py" "$@" || true
    ```
+   (`|| true` stops Automator adding its own vague error after the script's
+   message.)
 5. Save it as **Convert to JPEG-li** (an Application goes in **Applications**).
 
 </details>
@@ -251,8 +273,7 @@ or choose it as the **Open With** app in a Capture One or Lightroom export,
 for exports in any format. The JPEG converter already does this for its own
 output, so you don't need both.
 
-It needs only ExifTool. On macOS, setting the *created* date also needs
-Apple's command-line tools (`xcode-select --install`).
+It needs only ExifTool.
 
 ## Settings
 
@@ -360,6 +381,18 @@ python -m pytest tests     # end-to-end tests run when the image tools are insta
 .\build.ps1                # Windows: builds dist\TIFF-to-JPEGli.exe, TIFF-to-JXL.exe, TIFF-to-HEIF.exe, Fix-Image-Dates.exe
 ```
 
+On macOS, Homebrew's Python refuses a plain `pip install`
+("externally-managed-environment"), so use a virtual environment:
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install pytest
+.venv/bin/python -m pytest tests
+```
+
+The colour tests use the system's own colour profiles (Windows' or macOS's);
+the few that check Windows' HEIF decoder are skipped elsewhere.
+
 - `tiff_to_jpegli.py` is the whole engine. `tiff_to_heif.py` and
   `tiff_to_jxl.py` are entry points that pick a different output format, and
   `fix_image_dates.py` reuses its helpers for the date fix.
@@ -369,8 +402,11 @@ python -m pytest tests     # end-to-end tests run when the image tools are insta
   release (`.github/workflows/release.yml`).
 - The repository uses SHA-256 object IDs, so clone with git 2.42 or newer.
 
-Tested with ImageMagick 7.1.2, ExifTool 13.33, libjxl 0.10.5, c2patool 0.9.12
-and libheif 1.20.2. See [CHANGELOG.md](CHANGELOG.md) for what's changed.
+Tested on Windows with ImageMagick 7.1.2, ExifTool 13.33, libjxl 0.10.5,
+c2patool 0.9.12 and libheif 1.20.2, and on macOS 26.6 (Apple silicon) with
+ImageMagick 7.1.2, ExifTool 13.65, jpegli (google/jpegli, November 2026),
+libjxl 0.13.0, c2patool 0.29.0 and libheif 1.23.7. See
+[CHANGELOG.md](CHANGELOG.md) for what's changed.
 
 ## License
 

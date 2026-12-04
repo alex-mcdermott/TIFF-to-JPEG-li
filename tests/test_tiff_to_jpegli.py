@@ -206,6 +206,15 @@ def c2pa_report(path: Path) -> dict:
     return report["manifests"][report["active_manifest"]]
 
 
+def assert_parent_is_tiff(manifest: dict, title: str) -> None:
+    """The TIFF is the one parent ingredient. c2patool 0.9 records its file name
+    as the title; c2patool 0.2x (c2pa-rs 0.9x, v3 ingredients) leaves it out."""
+    [parent] = manifest["ingredients"]
+    assert parent["relationship"] == "parentOf"
+    assert parent.get("title", title) == title
+    assert parent.get("format", "image/tiff") == "image/tiff"
+
+
 def write_config(tmp_path: Path, text: str) -> Path:
     cfg = tmp_path / "settings.toml"
     cfg.write_text(text, encoding="utf-8")
@@ -228,8 +237,9 @@ def test_converts_tiff_to_signed_jpeg(tmp_path):
 
     manifest = c2pa_report(jpg)
     assert manifest["title"] == "photo.JPG"
-    assert [i["title"] for i in manifest["ingredients"]] == ["photo.tif"]
+    assert_parent_is_tiff(manifest, "photo.tif")
     assert "Jo Bloggs" in json.dumps(manifest)
+    assert t.APP_NAME in json.dumps(manifest.get("claim_generator_info") or manifest.get("claim_generator"))
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
 
 
@@ -290,14 +300,26 @@ def test_recycle_mode_removes_tiff(tmp_path):
 
 # Saturated patches are where a wrong YCbCr matrix or a lost profile shows up first.
 PATCHES = ["#FF0000", "#00FF00", "#0000FF", "#E0A080"]
-COLOR_DIR = Path(r"C:\Windows\System32\spool\drivers\color")
+if sys.platform == "darwin":
+    COLOR_DIR = Path("/System/Library/ColorSync/Profiles")
+    # The Windows profile names used below -> the same colour spaces on macOS
+    MAC_PROFILES = {"sRGB Color Space Profile.icm": "sRGB Profile.icc",
+                    "ISO22028-2_ROMM-RGB.icc": "ROMM RGB.icc"}
+else:
+    COLOR_DIR = Path(r"C:\Windows\System32\spool\drivers\color")
+    MAC_PROFILES = {}
+
+
+def icc(name: str) -> Path:
+    """A system colour profile, by its Windows file name."""
+    return COLOR_DIR / MAC_PROFILES.get(name, name)
 
 
 def make_chart(path: Path, profile: str | None):
     """A 16-bit TIFF of four 96px patches, optionally tagged with an ICC profile."""
     cmd = ["magick", "-size", "96x96", *[f"xc:{c}" for c in PATCHES], "+append", "-depth", "16"]
     if profile:
-        cmd += ["-profile", str(COLOR_DIR / profile)]  # untagged image -> assigns the profile
+        cmd += ["-profile", str(icc(profile))]  # untagged image -> assigns the profile
     subprocess.run(cmd + [str(path)], check=True)
     subprocess.run(["exiftool", "-q", "-overwrite_original", "-Model=Canon EOS M3", "-FocalLength=22",
                     "-DateTimeOriginal=2024:05:06 07:08:09", str(path)], check=True)
@@ -343,7 +365,7 @@ def convert_heic(tmp_path: Path, tiff: Path, config: str = "") -> Path:
 
 
 @needs_heif
-@pytest.mark.skipif(not (COLOR_DIR / "Display P3.icc").exists(), reason="needs the Display P3 profile")
+@pytest.mark.skipif(not icc("Display P3.icc").exists(), reason="needs the Display P3 profile")
 def test_p3_tiff_to_heic_keeps_colour_metadata_and_credentials(tmp_path):
     tiff = make_chart(tmp_path / "chart.tif", "Display P3.icc")
     expected = patch_means(tiff)
@@ -360,7 +382,7 @@ def test_p3_tiff_to_heic_keeps_colour_metadata_and_credentials(tmp_path):
 
     manifest = c2pa_report(heic)
     assert manifest["title"] == "chart.HEIC"
-    assert [i["title"] for i in manifest["ingredients"]] == ["chart.tif"]
+    assert_parent_is_tiff(manifest, "chart.tif")
     assert "Jo Bloggs" in json.dumps(manifest)
 
     assert max_error(patch_means(heic), expected) < 4  # libheif (XnView, GIMP, ImageMagick...)
@@ -379,7 +401,7 @@ def test_p3_tiff_to_heic_keeps_colour_metadata_and_credentials(tmp_path):
     ("Display P3.icc", "Display P3", 8),
 ])
 def test_heic_colours_survive_windows_decoder(tmp_path, profile, description, bit_depth):
-    if not (COLOR_DIR / profile).exists():
+    if not icc(profile).exists():
         pytest.skip(f"needs {profile}")
     tiff = make_chart(tmp_path / "chart.tif", profile)
     expected = patch_means(tiff)
@@ -404,7 +426,7 @@ def test_heic_without_usable_profile_is_tagged_srgb(tmp_path, kind):
 
 # ---------------------------------------------------------- JPEG XL output
 
-SRGB_PROFILE = COLOR_DIR / "sRGB Color Space Profile.icm"
+SRGB_PROFILE = icc("sRGB Color Space Profile.icm")
 
 
 def in_srgb(image: Path, out: Path) -> Path:
@@ -419,11 +441,11 @@ def convert_jxl(tmp_path: Path, tiff: Path, config: str = "") -> int:
 
 
 @needs_jxl
-@pytest.mark.skipif(not (COLOR_DIR / "Display P3.icc").exists() or not SRGB_PROFILE.exists(),
+@pytest.mark.skipif(not icc("Display P3.icc").exists() or not SRGB_PROFILE.exists(),
                     reason="needs the Display P3 and sRGB profiles")
 @pytest.mark.parametrize("profile", ["Display P3.icc", "sRGB Color Space Profile.icm", "ISO22028-2_ROMM-RGB.icc"])
 def test_tiff_to_jxl_keeps_colour_and_metadata(tmp_path, profile):
-    if not (COLOR_DIR / profile).exists():
+    if not icc(profile).exists():
         pytest.skip(f"needs {profile}")
     tiff = make_chart(tmp_path / "chart.tif", profile)
     expected = patch_means(in_srgb(tiff, tmp_path / "ref.png"))
@@ -496,10 +518,30 @@ def test_fix_dates_copies_date_taken_without_touching_the_image(tmp_path):
     for p in dated:
         st = p.stat()
         assert abs(st.st_mtime - taken) < 2, p.name
-        if sys.platform == "win32" and hasattr(st, "st_birthtime"):
+        if sys.platform in ("win32", "darwin") and hasattr(st, "st_birthtime"):
             assert abs(st.st_birthtime - taken) < 2, p.name
     assert abs(undated.stat().st_mtime - undated_mtime) < 1
     assert all(sha(p) == h for p, h in hashes.items())  # contents byte-for-byte unchanged
+
+
+@needs_exiftool
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS created dates")
+def test_fix_dates_sets_created_date_without_developer_tools(tmp_path, monkeypatch):
+    # Break Apple's setfile, as on a Mac without the command-line tools, and
+    # give the file a created date *earlier* than its date taken: lowering the
+    # modified date alone can't move the created date forward.
+    monkeypatch.setenv("DEVELOPER_DIR", str(tmp_path / "no-developer-tools"))
+    p = tmp_path / "later.jpg"
+    subprocess.run(["magick", "-size", "32x32", "xc:gray", str(p)], check=True)
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-DateTimeOriginal=2021:03:04 05:06:07", str(p)],
+                   check=True)
+    t.set_creation_time(p, datetime.datetime(2000, 1, 1).timestamp())
+    assert p.stat().st_birthtime < datetime.datetime(2001, 1, 1).timestamp()
+
+    assert fd.main([str(p)]) == 0
+    taken = datetime.datetime(2021, 3, 4, 5, 6, 7).timestamp()
+    assert abs(p.stat().st_mtime - taken) < 2
+    assert abs(p.stat().st_birthtime - taken) < 2
 
 
 @needs_exiftool

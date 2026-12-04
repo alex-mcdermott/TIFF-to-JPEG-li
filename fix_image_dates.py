@@ -11,8 +11,7 @@ Capture One / Lightroom export, or run:
 
     python fix_image_dates.py PATH [PATH ...]
 
-Needs ExifTool on PATH. On macOS, setting the created date also needs Apple's
-command-line tools (xcode-select --install).
+Needs ExifTool on PATH.
 """
 
 from __future__ import annotations
@@ -64,8 +63,8 @@ def fix_dates(files: list[Path]) -> tuple[list[Path], list[Path]]:
 
     if dated:
         # File-system tags only: ExifTool changes the dates without rewriting the file.
-        exiftool_batch(["-FileModifyDate<DateTimeOriginal", "-FileCreateDate<DateTimeOriginal"],
-                       dated, "ExifTool (set dates)")
+        exiftool_batch(engine.FILE_DATE_ARGS, dated, "ExifTool (set dates)")
+        engine.sync_creation_dates(dated)
     for p in dated:
         log.info("[%s] 📅 Dates set from date taken", p.name)
     for p in undated:
