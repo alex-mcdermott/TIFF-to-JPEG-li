@@ -1,244 +1,337 @@
-# TIFF-to-JPEGli
+# TIFF-to-JPEG-li
 
-Turn the 16-bit TIFFs you export from Capture One or Lightroom into JPEGs (or
-[JPEG XLs](#tiff-to-jpeg-xl) or [HEICs](#tiff-to-heif)) that are a fraction
-of the size and still look like the TIFF.
+Turn the 16-bit TIFFs you export from Capture One or Lightroom into small JPEGs
+that still look like the TIFF, without giving up your metadata, your colour
+profile or your Content Credentials.
 
-Drop TIFFs onto the app (or make it the "open with" step of an export) and each one is:
+It uses [jpegli](https://github.com/google/jpegli), Google's JPEG encoder. jpegli
+reads the full 16-bit image, so you get smoother gradients and smaller files
+than a normal 8-bit JPEG export, and the result still opens anywhere a JPEG does.
+A 240 MB TIFF from a 40 MP camera typically becomes a JPEG of about 2–3 MB.
 
-1. **Encoded with [jpegli](https://github.com/google/jpegli)**, Google's JPEG
-   encoder. It reads the full 16-bit data, so it gives smoother gradients and
-   smaller files than a normal 8-bit JPEG export, and the result opens in any
-   JPEG viewer.
-2. **Given all its metadata back**: EXIF, IPTC, XMP and the ICC colour
-   profile (wide-gamut exports like Display P3 stay wide-gamut). The file date
-   is set to when the photo was taken.
-3. **Signed with [Content Credentials](docs/content-credentials.md)** (C2PA),
-   chained to any provenance already in the TIFF.
-4. **Swapped in for the TIFF**, which is deleted, sent to the Recycle Bin or kept, as you choose.
+It runs on **Windows** (a ready-made app) and **macOS** (a Python script you
+add to Finder and Capture One). JPEG XL and HEIC versions are included too.
 
-Quality is picked by size: images under 28 MP get quality 87 with full-resolution
-colour (4:4:4); larger ones get quality 84 with 4:2:0. A 40 MP Fujifilm TIFF of
-~240 MB typically ends up around 3 MB.
+> ⚠️ **By default the TIFF is permanently deleted** once its JPEG has been
+> written and checked. To keep the TIFFs or send them to the Recycle Bin /
+> Trash, change one setting (see [Settings](#settings)) before you start.
 
-## Requirements
+- [What it does](#what-it-does)
+- [Windows guide](#windows-guide)
+- [macOS guide](#macos-guide)
+- [Settings](#settings)
+- [Content Credentials](#content-credentials)
+- [Other formats: JPEG XL, HEIC, AVIF](#other-formats-jpeg-xl-heic-avif)
+- [Troubleshooting](#troubleshooting)
+- [For developers](#for-developers)
 
-These command-line tools must be on your `PATH`:
+## What it does
 
-| Tool | Used for | Get it |
+For every TIFF you give it, it:
+
+1. **Encodes a JPEG with jpegli.** Images under 28 megapixels get quality 87
+   with full-resolution colour (4:4:4). Larger ones get quality 84 with 4:2:0,
+   because their pixels are smaller when viewed.
+2. **Copies all the metadata back**: EXIF, IPTC, XMP and the ICC colour
+   profile, so Display P3 and Adobe RGB exports stay wide-gamut. It also sets
+   the file's date to when the photo was taken, and fills in the 35 mm
+   equivalent focal length for cameras that don't record it.
+3. **Signs it with [Content Credentials](#content-credentials)** (C2PA),
+   linked to any provenance already in the TIFF, if you install c2patool.
+4. **Replaces the TIFF**: the JPEG is written in one step, so apps never see a
+   half-written file, then the TIFF is deleted, sent to the Recycle Bin, or kept.
+
+The app has no window. If something goes wrong you get a message naming the
+files, and those TIFFs are left alone.
+
+## Windows guide
+
+### 1. Download
+
+Go to the [**Releases page**](../../releases/latest) and download
+`TIFF-to-JPEG-li-windows-….zip`. Unzip it somewhere permanent, for example
+`C:\Tools\TIFF-to-JPEG-li`. Capture One and the right-click menu will point
+at this folder, so don't leave it in Downloads.
+
+The zip contains:
+
+| File | What it is |
+|---|---|
+| `TIFF-to-JPEGli.exe` | The JPEG converter |
+| `TIFF-to-JPEGli.toml` | Its settings (open in Notepad) |
+| `TIFF-to-JXL.exe`, `TIFF-to-HEIF.exe` + `.toml` | JPEG XL and HEIC versions (optional) |
+| `windows-context-menu.ps1` | Adds the converter to the right-click menu |
+
+### 2. Install the tools it uses
+
+The converter drives a few free command-line tools, and they need to be on
+your `PATH` so it can find them.
+
+| Tool | Needed for | How to install |
 |---|---|---|
-| `magick` | reading the TIFF | [ImageMagick 7](https://imagemagick.org/script/download.php) (`winget install ImageMagick.ImageMagick`) |
-| `cjpegli` | encoding | [libjxl releases](https://github.com/libjxl/libjxl/releases) (`jxl-x64-windows-static.zip`) |
-| `cjxl`, `jxlinfo` | JPEG XL output only | same libjxl download as `cjpegli` |
-| `exiftool` | metadata | [ExifTool](https://exiftool.org) (`winget install OliverBetz.ExifTool`) |
-| `c2patool` | Content Credentials (optional) | [c2pa-rs releases](https://github.com/contentauth/c2pa-rs/releases) |
-| `heif-enc`, `heif-info` | HEIC output only | [libheif](https://github.com/strukturag/libheif): on Windows via [MSYS2](https://www.msys2.org) (`pacman -S mingw-w64-x86_64-libheif`, then add `C:\msys64\mingw64\bin` to `PATH`) |
+| **ImageMagick** | reading TIFFs | In PowerShell: `winget install ImageMagick.ImageMagick`, or use the [installer](https://imagemagick.org/script/download.php#windows) and tick *Add application directory to your system path* |
+| **ExifTool** | metadata | `winget install OliverBetz.ExifTool`, or the [installer](https://oliverbetz.de/pages/Artikel/ExifTool-for-Windows) |
+| **cjpegli** (libjxl) | encoding | Download `jxl-x64-windows-static.zip` from the [libjxl releases](https://github.com/libjxl/libjxl/releases), unzip it to e.g. `C:\Program Files\libjxl`, and add its `bin` folder to your `PATH` (see below). This also gives you `cjxl` for JPEG XL. |
+| **c2patool** | Content Credentials (optional) | Download the Windows zip from the [c2pa-rs releases](https://github.com/contentauth/c2pa-rs/releases) (look for `c2patool`), unzip, and add the folder to your `PATH` |
 
-On macOS: `brew install imagemagick jpeg-xl exiftool c2patool libheif`.
+**Adding a folder to your PATH:** press Start, type *environment variables*,
+open **Edit environment variables for your account**, select **Path** →
+**Edit** → **New**, paste the folder, then click OK twice. Restart any open
+apps (including Capture One) so they see the change.
 
-Tested with ImageMagick 7.1.2, ExifTool 13.33, c2patool 0.9.12 and libheif
-1.20.2. Running from source needs Python 3.11 or newer.
+Don't want Content Credentials? Skip c2patool and set `enabled = false` under
+`[c2pa]` in the settings.
 
-## Using it
+### 3. Check it works
 
-**Windows:** download `TIFF-to-JPEGli.exe` from the Releases page (or
-[build it](#building)), then either drag TIFFs or folders onto it, or point an
-export at it:
+Double-click `TIFF-to-JPEGli.exe`.
 
-- **Capture One:** Output recipe → *Open With* → choose `TIFF-to-JPEGli.exe`.
-- **Lightroom:** Export → *Post-Processing* → *After Export: Open in Other
-  Application...* → choose the exe.
+- If it says **"missing tools"**, it lists which ones it can't find. Revisit
+  step 2, then restart the computer to be sure the PATH change has taken effect.
+- If it says **"Drop TIFF files or folders onto this app…"**, you're ready. The
+  message also shows where its settings file and log are.
 
-**macOS:** create an Automator *Application* with a *Run Shell Script* action
-(shell `/bin/zsh`, pass input *as arguments*), then drop TIFFs on it or use it
-as the *Open With* app:
+The first time, Windows SmartScreen may say *"Windows protected your PC"*,
+because the app isn't code-signed. Click **More info** → **Run anyway**.
 
-```sh
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-python3 "/path/to/tiff-to-jpegli/tiff_to_jpegli.py" "$@"
-```
+### 4. Add your name
 
-**Terminal (any OS):**
-
-```sh
-python tiff_to_jpegli.py photo.tif "a folder of tiffs"
-```
-
-The app has no window. If anything fails you get a message saying which files,
-and their TIFFs are left untouched. Details go to a log:
-
-- Windows: `%LOCALAPPDATA%\TIFF-to-JPEGli\TIFF-to-JPEGli.log`
-- macOS: `~/Library/Logs/TIFF-to-JPEGli/TIFF-to-JPEGli.log`
-
-(`TIFF-to-HEIF` and `TIFF-to-JXL` log to the same places under their own names.)
-
-> **Heads-up:** by default the TIFF is **permanently deleted** once its JPEG is
-> safely written. Set `original = "recycle"` or `"keep"` if you'd rather not.
-
-## Settings
-
-Copy [`tiff_to_jpegli.example.toml`](tiff_to_jpegli.example.toml) next to the
-program and give it the same name as the program:
-`TIFF-to-JPEGli.exe` reads `TIFF-to-JPEGli.toml`, and `tiff_to_jpegli.py`
-reads `tiff_to_jpegli.toml`. You can also pass `--config FILE`.
+Open `TIFF-to-JPEGli.toml` in Notepad and put your name between the quotes:
 
 ```toml
 author = "Your Name"
-sharpen = []            # optional output sharpening passes
-
-[jpeg]
-small = { quality = 87, subsampling = "444" }
-large = { quality = 84, subsampling = "420" }
-
-[heic]
-quality = 57
-
-[c2pa]
-private_key = "c2pa-keys/signer.key"
-sign_cert = "c2pa-keys/chain.pem"
-
-[output]
-original = "recycle"    # delete | recycle | keep
 ```
 
-**Variants without rebuilding:** copy the exe under another name, e.g.
+This is recorded as the author in the Content Credentials. While you're there,
+decide what should happen to the TIFFs (`original` under `[output]`, see
+[Settings](#settings)).
+
+### 5. Use it
+
+Use any of these:
+
+- **Drag and drop** TIFFs, or a whole folder, onto `TIFF-to-JPEGli.exe`.
+- **Right-click menu:** in the unzipped folder, right-click
+  `windows-context-menu.ps1` → **Run with PowerShell**, or run:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File windows-context-menu.ps1
+  ```
+  Then:
+  - **A few files:** right-click the TIFFs → **Convert to JPEG (jpegli)**. On
+    Windows 11 it's under **Show more options**.
+  - **Big batches:** right-click → **Send to** → **Convert to JPEG (jpegli)**.
+    This hands the whole selection to one copy of the app, which converts 8 at
+    a time instead of starting them all at once.
+
+  Run the script again if you move the folder, or with `-Uninstall` to remove
+  the entries.
+- **Capture One:** in your export recipe, on the **File** tab set **Open With**
+  to `TIFF-to-JPEGli.exe`. Every exported TIFF is converted as soon as it's
+  written.
+- **Lightroom Classic:** in **Export**, under **Post-Processing → After
+  Export**, choose **Open in Other Application…** and pick
+  `TIFF-to-JPEGli.exe`.
+
+## macOS guide
+
+On macOS you run the Python script, and Automator turns it into a Finder
+right-click action and an app Capture One can open.
+
+### 1. Install the tools
+
+You need [Homebrew](https://brew.sh). If you don't have it, paste the install
+command from brew.sh into Terminal. Then run:
+
+```sh
+brew install python imagemagick jpeg-xl exiftool c2patool
+```
+
+`jpeg-xl` provides `cjpegli`, and `c2patool` is only needed for Content
+Credentials. Add `libheif` as well if you want HEIC output. The script needs
+Python 3.11 or newer; the one Homebrew installs is fine, but the
+`/usr/bin/python3` that comes with macOS is too old.
+
+### 2. Download
+
+On this page click **Code → Download ZIP**, unzip it, rename the folder to
+`TIFF-to-JPEG-li` and move it to your home folder's **Applications** folder
+(`~/Applications/TIFF-to-JPEG-li`). If you use git:
+
+```sh
+git clone https://github.com/alex-mcdermott/TIFF-to-JPEG-li.git ~/Applications/TIFF-to-JPEG-li
+```
+
+### 3. Check it works
+
+```sh
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+python3 ~/Applications/TIFF-to-JPEG-li/tiff_to_jpegli.py
+```
+
+It either lists any **missing tools**, or says *"Drop TIFF files or folders
+onto this app…"*, which means you're ready. To convert a file from Terminal:
+
+```sh
+python3 ~/Applications/TIFF-to-JPEG-li/tiff_to_jpegli.py ~/Pictures/photo.tif
+```
+
+### 4. Add your name
+
+Copy the example settings next to the script and edit them:
+
+```sh
+cd ~/Applications/TIFF-to-JPEG-li
+cp tiff_to_jpegli.example.toml tiff_to_jpegli.toml
+open -e tiff_to_jpegli.toml
+```
+
+Set `author = "Your Name"` and choose what happens to the TIFFs (see
+[Settings](#settings)).
+
+### 5. Add it to Finder's right-click menu
+
+1. Open **Automator** → **New Document** → **Quick Action**.
+2. At the top, set *Workflow receives current* to **image files** in **Finder**.
+3. Drag in **Run Shell Script** (search the actions list). Set *Shell* to
+   **/bin/zsh** and *Pass input* to **as arguments**.
+4. Replace its contents with:
+   ```sh
+   export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+   python3 "$HOME/Applications/TIFF-to-JPEG-li/tiff_to_jpegli.py" "$@"
+   ```
+5. Save it as **Convert to JPEG (jpegli)**.
+
+Now select TIFFs in Finder, right-click → **Quick Actions** → **Convert to
+JPEG (jpegli)**.
+
+### 6. Use it from Capture One or Lightroom
+
+These need an app to open, so make one with the same script:
+
+1. In Automator choose **New Document** → **Application**.
+2. Add **Run Shell Script** with the same settings and contents as above.
+3. Save it in **Applications** as **TIFF to JPEGli**.
+4. **Capture One:** export recipe → **File** tab → **Open With** → *TIFF to
+   JPEGli*. **Lightroom Classic:** **Export → Post-Processing → After
+   Export → Open in Other Application…** → *TIFF to JPEGli*.
+
+The first time it runs, macOS may ask to let it access the folder your photos
+are in. Allow it.
+
+## Settings
+
+Each converter reads a settings file **next to it with the same name**:
+`TIFF-to-JPEGli.exe` reads `TIFF-to-JPEGli.toml`, and `tiff_to_jpegli.py`
+reads `tiff_to_jpegli.toml`. Everything is optional. Anything you leave out
+uses the default, and [`tiff_to_jpegli.example.toml`](tiff_to_jpegli.example.toml)
+lists every setting with an explanation. The ones you're most likely to want:
+
+```toml
+author = "Your Name"   # recorded in the Content Credentials
+workers = 0            # files converted at once; 0 = automatic (half your CPU threads, max 8)
+sharpen = []           # optional output sharpening, e.g. ["0x0.5+0.35+0.03"]
+
+[jpeg]
+small = { quality = 87, subsampling = "444" }   # images under 28 MP
+large = { quality = 84, subsampling = "420" }   # everything larger
+
+[output]
+original = "delete"    # what happens to the TIFF: "delete", "recycle" or "keep"
+```
+
+**Variants without rebuilding:** copy the app under a new name, for example
 `TIFF-to-JPEGli-Sharpen.exe`, and give it its own
-`TIFF-to-JPEGli-Sharpen.toml`. Another person can use the same exe with
-their own name in the config.
+`TIFF-to-JPEGli-Sharpen.toml`. Several people can share one copy, each with
+their own name in their own settings file.
 
 ## Content Credentials
 
-Without a key of your own, c2patool signs with its built-in **test**
-certificate, and viewers show the signer as "C2PA Test Signing Cert".
-[docs/content-credentials.md](docs/content-credentials.md) explains how to make
-your own certificate with `scripts/make-signing-cert.sh`.
+[Content Credentials](https://contentcredentials.org) (the C2PA standard)
+attach a signed record to the image saying where it came from: here, that the
+JPEG was converted from your TIFF, by you. If the TIFF already has credentials
+(Capture One can add them on export), the JPEG's record links to them. Anyone
+can inspect a file at <https://contentcredentials.org/verify>.
 
-## TIFF to JPEG XL
+Without your own certificate, c2patool signs with its built-in **test**
+certificate, so viewers show the signer as "C2PA Test Signing Cert". To sign
+as yourself, see [docs/content-credentials.md](docs/content-credentials.md).
+A helper script creates a certificate for you.
 
-`TIFF-to-JXL.exe` (or `tiff_to_jxl.py`) runs the same pipeline but writes
-lossy JPEG XL with `cjxl`. It reads `TIFF-to-JXL.toml`, and its settings are
-under `[jxl]`.
+## Other formats: JPEG XL, HEIC, AVIF
 
-JPEG XL is the format here that's actually smaller. Its default distances
-follow the JPEG converter's size split and are matched to its quality, scored
-with [SSIMULACRA 2](https://github.com/cloudinary/ssimulacra2) against the TIFF:
+Each format runs through the same pipeline, with the same settings and safety
+checks. The files were tested in XnView MP, Windows' own decoders and
+libheif/libjxl, using real photos and a colour test chart.
 
-| Photo | JPEG | JPEG XL, same quality | Saving |
+| | Size at the same quality as the JPEG | Opens in | Content Credentials |
 |---|---|---|---|
-| Canon M3, 24 MP | 1.98 MB | 1.41 MB (distance 1.5) | 29% |
-| X-T3, 24 MP | 3.11 MB | 2.22 MB (distance 1.5) | 29% |
-| X-T5, 40 MP | 1.69 MB | 1.26 MB (distance 2.3) | 25% |
+| **JPEG** (`TIFF-to-JPEGli`) | — | everything | ✅ |
+| **JPEG XL** (`TIFF-to-JXL`) | **25–30% smaller** | growing, but patchy | ❌ not yet |
+| **HEIC** (`TIFF-to-HEIF`) | about the same | Apple, Windows, most phones | ✅ |
+| **AVIF** (PowerShell script) | — | browsers, newer apps | ❌ |
 
-Colour: sRGB and Display P3 are stored as JPEG XL's built-in colour spaces,
-and any other profile as the ICC profile itself. Decoded with libjxl (used by
-XnView MP and most apps) and colour-managed, the test charts came back
-correct for sRGB, P3 and ProPhoto.
+**JPEG is the recommended choice for now.** JPEG XL is genuinely smaller, but
+viewer support is still uneven. XnView MP shows wide-gamut JPEG XL clipped
+to sRGB, and Windows' JPEG XL extension ignores Display P3. A jpegli JPEG can
+later be repacked losslessly as JPEG XL with `cjxl`, so you lose nothing by
+waiting.
 
-Things to know:
+To use JPEG XL, install `cjxl` (it comes with the libjxl download / `brew
+install jpeg-xl`). For HEIC, install libheif's `heif-enc` and `heif-info`: on
+Windows through [MSYS2](https://www.msys2.org) (`pacman -S
+mingw-w64-x86_64-libheif`, then add `C:\msys64\mingw64\bin` to your PATH),
+and on macOS with `brew install libheif`. On macOS run `tiff_to_jxl.py` or
+`tiff_to_heif.py` instead of `tiff_to_jpegli.py`.
 
-- **Support varies more than for JPEG.** Use the [platform test
-  set](#testing-on-other-platforms) before relying on it.
-- **XnView MP clips Display P3 JPEG XL to sRGB.** Lossy JXLs store colour in
-  JPEG XL's own perceptual space, and XnView (1.10.5, and [since
-  1.6.2](https://newsgroup.xnview.com/viewtopic.php?p=197408)) converts them
-  to sRGB instead of P3. The files are fine: libjxl decodes them in full P3,
-  and lossless P3 JXLs show correctly in XnView. cjxl 0.10 can't write lossy
-  files without the perceptual colour space.
-- **Windows' JPEG XL extension** returns Display P3 files *without* their
-  colour profile, so apps that rely on it may show them oversaturated. For
-  other profiles it converts to sRGB, which is correct but clips the wider
-  gamut.
-- **No Content Credentials yet.** c2patool 0.9 can't embed them in JPEG XL:
-  it writes a separate `.c2pa` file instead. The converter notices, discards
-  that and keeps the JXL unsigned. Set `[c2pa] enabled = false` to skip the
-  attempt. ExifTool can't write JPEG XL either, so metadata goes in through
-  the intermediate PNG, as for HEIC.
+Details and measurements:
+- [docs/heic-colour.md](docs/heic-colour.md): how HEIC colour was tested,
+  and why Display P3 HEICs are 8-bit and others 10-bit.
+- [`avif/tiff_to_avif.ps1`](avif/tiff_to_avif.ps1): the AVIF converter
+  (Windows PowerShell, settings at the top of the script).
 
-## TIFF to HEIF
+## Troubleshooting
 
-`TIFF-to-HEIF.exe` (or `tiff_to_heif.py`) runs the same pipeline but writes
-10-bit HEICs with libheif/x265. It has the same settings, Content Credentials
-and safe replacement. It reads `TIFF-to-HEIF.toml`, and its quality is set
-under `[heic]`.
+**"missing tools"**: the app can't find one of the tools from step 2. Open a
+new terminal and type its name (`magick -version`, `exiftool -ver`,
+`cjpegli --help`). If that fails, the tool isn't on your PATH yet.
 
-HEIC colour is easy to get wrong because every decoder handles the colour
-signalling differently. The layout used here was checked against libheif (used
-by XnView, GIMP and ImageMagick), Windows' own decoder (Photos, Explorer) and a
-real iPhone HEIC:
+**Something failed**: the message lists the files, and their TIFFs are left
+untouched. The details are in the log:
+- Windows: `%LOCALAPPDATA%\TIFF-to-JPEGli\TIFF-to-JPEGli.log`
+- macOS: `~/Library/Logs/TIFF-to-JPEGli/TIFF-to-JPEGli.log`
 
-- **One colour box holding the TIFF's ICC profile**, as iPhones write it.
-  Colour-managed apps use the profile, so Display P3, Adobe RGB and ProPhoto
-  exports all display correctly.
-- **YCbCr with the BT.601 matrix at full range**, the JPEG and iPhone
-  convention.
-- **8-bit for Display P3, 10-bit for everything else** (`bit_depth = "auto"`).
-  Windows' decoder ignores the signalled matrix in *8-bit* HEICs (and AVIFs)
-  and guesses one from the ICC profile, a guess that's only right for Display
-  P3 with BT.601, the iPhone layout. 10-bit files it decodes correctly every
-  time. But libheif-based viewers such as XnView tint 10-bit files very
-  slightly green (about +0.3 green, −0.4 red and blue) when reducing them
-  for display. So P3 files use the 8-bit iPhone layout, which is exact in
-  both, and others stay 10-bit.
-- **Metadata goes in before encoding.** EXIF and XMP are written into the
-  intermediate PNG, and heif-enc carries them across. Editing the HEIC
-  afterwards with ExifTool leaves it in a form that c2patool 0.9 corrupts
-  while signing. Each signed HEIC is read back to check it still opens.
+(`TIFF-to-JXL` and `TIFF-to-HEIF` log under their own names.)
 
-The test details are in [docs/heic-colour.md](docs/heic-colour.md).
+**"Signing failed, keeping the unsigned file"** in the log: c2patool couldn't
+sign. The JPEG is fine, just without Content Credentials. Set `required = true`
+under `[c2pa]` if you'd rather keep the TIFF in that case.
 
-**Is HEIC smaller?** Not by much. Scored with
-[SSIMULACRA 2](https://github.com/cloudinary/ssimulacra2) against the TIFF,
-HEICs that match the JPEG converter's quality came out between 7% smaller
-and 2% larger than the jpegli JPEG (that takes HEIC quality ≈43–52). The
-default `quality = 57` scores well above the JPEGs (about 85 against 74–80), and its files
-are 1.4–3.9× their size. Lower it to around 48 for JPEG-like quality.
+**Settings problem**: a typo in the `.toml` file. The message names the
+setting it didn't recognise.
 
-## TIFF to AVIF
+**Testing other apps and websites:** colour handling differs a lot between
+platforms. `python scripts/make_test_chart.py charts` makes a colour test
+chart in Display P3 and sRGB. Convert it with each format and view it
+wherever you'll share your photos. If "Red" looks dull or orange, the
+platform decodes it wrongly. If the P3 version looks clearly more saturated
+than the sRGB one, the platform ignores colour profiles.
 
-[`avif/tiff_to_avif.ps1`](avif/tiff_to_avif.ps1) is a PowerShell sibling that
-makes 10-bit AVIFs with `avifenc` ([libavif](https://github.com/AOMediaCodec/libavif/releases)).
-Fewer apps and websites accept AVIF than JPEG or HEIC, and this script doesn't
-add Content Credentials. sRGB and Display P3 images keep their profile and get
-matching CICP colour tags. Other profiles (Adobe RGB, ProPhoto) are converted
-to sRGB first. Settings are at the top of the script.
-
-```powershell
-pwsh -File avif\tiff_to_avif.ps1 photo.tif
-```
-
-## Testing on other platforms
-
-Colour handling differs a lot between apps, phones and websites, so test the
-formats you plan to use on the places you'll view or upload them:
-
-1. `python scripts/make_test_chart.py charts` makes a 16-bit colour test chart
-   in Display P3 and in sRGB.
-2. Export a few of your own photos as TIFF in both Display P3 and sRGB.
-3. Run them all through each converter with `[output] original = "keep"` (and
-   `tiff_to_avif.ps1 -KeepOriginal`).
-
-On each platform, the P3 and sRGB versions of a photo should look the same
-(on a wide-gamut screen the P3 one can look slightly richer). If the P3 one is
-clearly more saturated, the app ignores colour profiles. On the chart, a
-dull or orange "Red" patch means a wrong YCbCr matrix.
-
-## Building
-
-```powershell
-pip install pyinstaller
-.\build.ps1          # -> dist\TIFF-to-JPEGli.exe, TIFF-to-HEIF.exe and TIFF-to-JXL.exe
-.\build.ps1 -Avif    # also dist\TIFF-to-AVIF.exe (Install-Module ps2exe first)
-```
-
-## Development
+## For developers
 
 ```sh
-pip install pytest
-python -m pytest tests
+pip install pytest pyinstaller
+python -m pytest tests     # end-to-end tests run when the image tools are installed
+.\build.ps1                # Windows: builds dist\TIFF-to-JPEGli.exe, TIFF-to-JXL.exe, TIFF-to-HEIF.exe
 ```
 
-The end-to-end tests run the real tools when they're installed and are skipped
-otherwise.
+- `tiff_to_jpegli.py` is the whole engine. `tiff_to_heif.py` and
+  `tiff_to_jxl.py` are entry points that pick a different output format.
+- Pushing a tag such as `v2.2.1` builds the Windows exes and publishes a
+  release (`.github/workflows/release.yml`).
+- The repository uses SHA-256 object IDs, so clone with git 2.42 or newer.
+
+Tested with ImageMagick 7.1.2, ExifTool 13.33, libjxl 0.10.5, c2patool 0.9.12
+and libheif 1.20.2. See [CHANGELOG.md](CHANGELOG.md) for what's changed.
 
 ## License
 

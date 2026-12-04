@@ -10,6 +10,11 @@
 - AVIF: Display P3 now uses the BT.601 matrix (CICP 12/13/6).
 - Documented that XnView MP clips lossy Display P3 JPEG XL to sRGB (an XnView
   bug; the files are correct).
+- README rewritten as a step-by-step guide for Windows and macOS.
+- `scripts/windows-context-menu.ps1` adds the converter to Explorer's right-click
+  menu and Send to (and `-Uninstall` removes it).
+- Releases: pushing a `v*` tag builds the Windows exes and publishes a zip.
+- The repository now uses SHA-256 object IDs; the workflows clone with plain git.
 
 ## 2.2.0 (2026-10-16)
 

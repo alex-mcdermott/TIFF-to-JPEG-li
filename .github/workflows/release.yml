@@ -1,0 +1,59 @@
+name: Release
+
+# Push a tag like v2.2.1 to build the Windows exes and publish them as a release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      # This is a SHA-256 repository, so clone with plain git rather than actions/checkout.
+      - name: Check out
+        shell: bash
+        run: |
+          git clone --quiet "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+          git checkout --quiet "${{ github.ref_name }}"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pyinstaller pytest
+      - run: python -m pytest -q tests
+      - run: pyinstaller --noconfirm tiff_to_jpegli.spec
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $dir = "TIFF-to-JPEG-li-windows"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item dist\*.exe, scripts\windows-context-menu.ps1, LICENSE $dir
+          # A ready-to-edit settings file for each converter
+          foreach ($exe in "TIFF-to-JPEGli", "TIFF-to-JXL", "TIFF-to-HEIF") {
+            Copy-Item tiff_to_jpegli.example.toml "$dir\$exe.toml"
+          }
+          @"
+          TIFF-to-JPEG-li $env:GITHUB_REF_NAME for Windows
+
+          1. Install the tools listed under "Windows" in the guide below.
+          2. Open TIFF-to-JPEGli.toml in Notepad and put your name after author =
+          3. Drag TIFFs onto TIFF-to-JPEGli.exe, or run windows-context-menu.ps1
+             to add it to the right-click menu.
+
+          Full guide: https://github.com/$env:GITHUB_REPOSITORY#readme
+          "@ | Set-Content "$dir\READ ME FIRST.txt"
+          Compress-Archive -Path "$dir\*" -DestinationPath "$dir-$env:GITHUB_REF_NAME.zip"
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = "Windows: download TIFF-to-JPEG-li-windows-$env:GITHUB_REF_NAME.zip below.`n" +
+                   "macOS: download the source code zip and follow the macOS guide in the README.`n`n" +
+                   "See CHANGELOG.md for what changed."
+          gh release create $env:GITHUB_REF_NAME "TIFF-to-JPEG-li-windows-$env:GITHUB_REF_NAME.zip" `
+            --repo $env:GITHUB_REPOSITORY --title "TIFF-to-JPEG-li $env:GITHUB_REF_NAME" --notes $notes --verify-tag
