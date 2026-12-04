@@ -41,7 +41,11 @@ jobs:
           1. Install the tools listed under "Windows" in the guide below.
           2. Open TIFF-to-JPEGli.toml in Notepad and put your name after author =
           3. Drag TIFFs onto TIFF-to-JPEGli.exe, or run windows-context-menu.ps1
-             to add it to the right-click menu.
+             to add "Convert to JPEG-li" and "Apply date/time fix" to the
+             right-click menu.
+
+          Fix-Image-Dates.exe sets images' file dates to the date taken,
+          without changing the images.
 
           Full guide: https://github.com/$env:GITHUB_REPOSITORY#readme
           "@ | Set-Content "$dir\READ ME FIRST.txt"

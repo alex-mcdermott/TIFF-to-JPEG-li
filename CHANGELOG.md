@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.3.0 (2026-12-04)
+
+**New: Fix-Image-Dates** (`fix_image_dates.py`). Sets each image's modified
+and created dates to its EXIF date taken, without changing the file's
+contents. Works on JPEG, TIFF, PNG, HEIC, AVIF, JPEG XL and raw files, and on
+folders. Runs from drag and drop, the right-click menu, or a Capture One /
+Lightroom export.
+
+- Right-click entries renamed and extended. `windows-context-menu.ps1` now adds
+  **Convert to JPEG-li** (TIFFs) and **Apply date/time fix** (images and
+  folders) to the menu and Send to.
+- New `macos/install_macos.py` adds both as Finder Quick Actions, plus apps for
+  Capture One's and Lightroom's "Open With".
+
 ## 2.2.1 (2026-10-16)
 
 - HEIC and AVIF: Display P3 images are now 8-bit (`bit_depth = "auto"`, the

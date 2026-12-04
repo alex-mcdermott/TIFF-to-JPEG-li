@@ -37,7 +37,7 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-__version__ = "2.2.1"
+__version__ = "2.3.0"
 
 APP_NAME = "TIFF-to-JPEGli"  # main() switches this for the HEIF and JXL builds
 OS_TYPE = platform.system()
@@ -652,17 +652,17 @@ def convert_safely(tiff: Path, cfg: dict) -> bool:
     return False
 
 
-def collect_tiffs(paths: list[Path]) -> list[Path]:
-    """Expand folders, skip non-TIFFs and hidden files, and drop duplicates."""
+def collect_tiffs(paths: list[Path], suffixes: set[str] = TIFF_SUFFIXES) -> list[Path]:
+    """Expand folders, skip other file types and hidden files, and drop duplicates."""
     found = []
     for path in paths:
         path = path.expanduser()
         if path.is_dir():
-            found += sorted(p for p in path.rglob("*") if p.suffix.lower() in TIFF_SUFFIXES and p.is_file())
-        elif path.is_file() and path.suffix.lower() in TIFF_SUFFIXES:
+            found += sorted(p for p in path.rglob("*") if p.suffix.lower() in suffixes and p.is_file())
+        elif path.is_file() and path.suffix.lower() in suffixes:
             found.append(path)
         else:
-            log.info("Skipping %s (not a TIFF)", path)
+            log.info("Skipping %s (not a supported file type)", path)
     unique = {}
     for p in found:
         if not p.name.startswith("."):  # temp files, macOS "._" sidecars

@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller build: `pyinstaller tiff_to_jpegli.spec` (or run build.ps1).
-# Produces dist/TIFF-to-JPEGli.exe, TIFF-to-HEIF.exe and TIFF-to-JXL.exe from the same engine.
+# Produces dist/TIFF-to-JPEGli.exe, TIFF-to-HEIF.exe, TIFF-to-JXL.exe and Fix-Image-Dates.exe from the same engine.
 
 
 def windowed_exe(script, name):
@@ -43,3 +43,4 @@ def windowed_exe(script, name):
 jpegli = windowed_exe('tiff_to_jpegli.py', 'TIFF-to-JPEGli')
 heif = windowed_exe('tiff_to_heif.py', 'TIFF-to-HEIF')
 jxl = windowed_exe('tiff_to_jxl.py', 'TIFF-to-JXL')
+dates = windowed_exe('fix_image_dates.py', 'Fix-Image-Dates')

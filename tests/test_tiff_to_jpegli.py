@@ -454,3 +454,63 @@ def test_jxl_without_embeddable_credentials_stays_unsigned(tmp_path):
     assert convert_jxl(tmp_path, tiff, "[c2pa]\nrequired = true\n") in (0, 1)
     signed_ok = (tmp_path / "chart2.JXL").exists()
     assert tiff.exists() != signed_ok  # either it really signed, or it failed and kept the TIFF
+
+
+# ------------------------------------------------------------ date fix
+
+import datetime  # noqa: E402
+import hashlib  # noqa: E402
+
+import fix_image_dates as fd  # noqa: E402
+
+needs_exiftool = pytest.mark.skipif(not (shutil.which("exiftool") and shutil.which("magick")),
+                                    reason="exiftool/magick not on PATH")
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@needs_exiftool
+def test_fix_dates_copies_date_taken_without_touching_the_image(tmp_path):
+    (tmp_path / "sub").mkdir()
+    dated = []
+    for name in ["a.jpg", "sub/b.tif", "c.jpg"]:
+        p = tmp_path / name
+        subprocess.run(["magick", "-size", "32x32", "xc:gray", str(p)], check=True)
+        subprocess.run(["exiftool", "-q", "-overwrite_original", "-DateTimeOriginal=2021:03:04 05:06:07", str(p)],
+                       check=True)
+        dated.append(p)
+    # A non-ASCII name (renamed after tagging, so only the date fix has to cope with it)
+    accented = tmp_path / "Café déjà vu.jpg"
+    dated[2].rename(accented)
+    dated[2] = accented
+    undated = tmp_path / "scan.tif"
+    subprocess.run(["magick", "-size", "32x32", "xc:gray", str(undated)], check=True)
+    hashes = {p: sha(p) for p in dated + [undated]}
+    undated_mtime = undated.stat().st_mtime
+
+    assert fd.main([str(tmp_path)]) == 1  # 1 because one file has no date taken
+
+    taken = datetime.datetime(2021, 3, 4, 5, 6, 7).timestamp()
+    for p in dated:
+        st = p.stat()
+        assert abs(st.st_mtime - taken) < 2, p.name
+        if sys.platform == "win32" and hasattr(st, "st_birthtime"):
+            assert abs(st.st_birthtime - taken) < 2, p.name
+    assert abs(undated.stat().st_mtime - undated_mtime) < 1
+    assert all(sha(p) == h for p, h in hashes.items())  # contents byte-for-byte unchanged
+
+
+@needs_exiftool
+def test_fix_dates_keeps_content_credentials_valid(tmp_path):
+    if not HAVE_TOOLS:
+        pytest.skip("needs the full toolchain")
+    tiff = make_tiff(tmp_path / "photo.tif")
+    assert t.main(["--config", str(write_config(tmp_path, "")), str(tiff)]) == 0
+    jpg = tmp_path / "photo.JPG"
+    jpg.touch()  # pretend something reset the file date
+    before = sha(jpg)
+    assert fd.main([str(jpg)]) == 0
+    assert sha(jpg) == before
+    assert c2pa_report(jpg)["title"] == "photo.JPG"

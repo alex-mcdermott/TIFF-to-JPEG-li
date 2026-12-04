@@ -1,74 +1,82 @@
 <#
 .SYNOPSIS
-  Adds (or removes) a converter to the Explorer right-click menu for TIFF files.
+  Adds (or removes) "Convert to JPEG-li" and "Apply date/time fix" in Explorer's
+  right-click menu.
 
 .DESCRIPTION
-  Adds two entries for the current user (no admin rights needed):
-    * Right-click a .tif/.tiff -> "Convert to JPEG (jpegli)". On Windows 11 it is
-      under "Show more options". Each selected file starts its own copy of the
-      converter, so use this for a handful of files.
-    * Right-click -> Send to -> "Convert to JPEG (jpegli)". Passes the whole
-      selection to one copy, which converts `workers` files at a time. Use this
-      for big batches.
+  For the current user (no admin rights needed):
 
-  Usage (from the folder you unzipped):
+    Convert to JPEG-li    right-click .tif/.tiff files, and Send to
+    Apply date/time fix   right-click images or folders, and Send to
+
+  On Windows 11 the right-click entries are under "Show more options".
+  Right-click starts one copy of the app per selected file, so for big batches
+  use Send to, which hands the whole selection to one copy.
+
+  Usage, from the folder with the exes (or a source checkout):
     powershell -ExecutionPolicy Bypass -File windows-context-menu.ps1
-    powershell -ExecutionPolicy Bypass -File windows-context-menu.ps1 -Exe .\TIFF-to-JXL.exe
     powershell -ExecutionPolicy Bypass -File windows-context-menu.ps1 -Uninstall
 
-  The entries point at the exe where it is now: run this again if you move it.
+  The entries point at the exes where they are now: run this again if you move them.
   Keep this file ASCII-only: Windows PowerShell 5.1 misreads UTF-8 without a BOM.
 #>
 param(
-  [string] $Exe,
+  [string] $Folder,      # where the exes are (default: next to this script, or ..\dist)
   [switch] $Uninstall
 )
 $ErrorActionPreference = "Stop"
 
-if (-not $Exe) {
-  # Next to this script (release zip), or in ..\dist (a source checkout).
-  $Exe = @("$PSScriptRoot\TIFF-to-JPEGli.exe", "$PSScriptRoot\..\dist\TIFF-to-JPEGli.exe") |
-         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-  if (-not $Exe) { throw "TIFF-to-JPEGli.exe not found. Pass its location with -Exe." }
-}
-$Exe = (Resolve-Path -LiteralPath $Exe).Path
-$name = [IO.Path]::GetFileNameWithoutExtension($Exe)
-$label = switch ($name) {
-  "TIFF-to-JPEGli" { "Convert to JPEG (jpegli)" }
-  "TIFF-to-JXL"    { "Convert to JPEG XL" }
-  "TIFF-to-HEIF"   { "Convert to HEIC" }
-  default          { "Convert with $name" }
-}
-$sendTo = Join-Path ([Environment]::GetFolderPath("SendTo")) "$label.lnk"
-$verbKey = $name -replace "[^A-Za-z0-9]", ""
+$imageTypes = ".jpg .jpeg .jpe .tif .tiff .png .webp .psd .heic .heif .hif .avif .jxl " +
+              ".dng .raf .cr2 .cr3 .crw .nef .nrw .arw .srf .sr2 .orf .rw2 .pef .srw .x3f .3fr .fff .iiq .erf .mef .mos .rwl"
+$entries = @(
+  @{ Key = "TIFFtoJPEGli";  Exe = "TIFF-to-JPEGli.exe";  Label = "Convert to JPEG-li";
+     Link = "Convert to JPEG-li"; Types = @(".tif", ".tiff"); Folders = $false },
+  @{ Key = "FixImageDates"; Exe = "Fix-Image-Dates.exe"; Label = "Apply date/time fix";
+     Link = "Apply date-time fix"; Types = $imageTypes -split " "; Folders = $true }
+)
+$sendTo = [Environment]::GetFolderPath("SendTo")
+$classes = "HKCU:\Software\Classes"
 
-foreach ($ext in ".tif", ".tiff") {
-  $key = "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\$verbKey"
+if (-not $Folder) {
+  $Folder = @($PSScriptRoot, "$PSScriptRoot\..\dist") |
+            Where-Object { Test-Path -LiteralPath "$_\TIFF-to-JPEGli.exe" } | Select-Object -First 1
+  if (-not $Folder) { throw "Couldn't find the exes. Pass their folder with -Folder." }
+}
+$Folder = (Resolve-Path -LiteralPath $Folder).Path
+
+# Names used by earlier versions
+Remove-Item -LiteralPath (Join-Path $sendTo "Convert to JPEG (jpegli).lnk") -ErrorAction SilentlyContinue
+
+foreach ($e in $entries) {
+  $keys = @($e.Types | ForEach-Object { "$classes\SystemFileAssociations\$_\shell\$($e.Key)" })
+  if ($e.Folders) { $keys += "$classes\Directory\shell\$($e.Key)" }
+  $link = Join-Path $sendTo "$($e.Link).lnk"
+
   if ($Uninstall) {
-    if (Test-Path $key) { Remove-Item -Recurse -Force $key }
+    $keys | Where-Object { Test-Path $_ } | ForEach-Object { Remove-Item -Recurse -Force $_ }
+    Remove-Item -LiteralPath $link -ErrorAction SilentlyContinue
+    Write-Host "Removed '$($e.Label)'"
     continue
   }
-  New-Item -Path "$key\command" -Force | Out-Null
-  Set-ItemProperty -Path $key -Name "(default)" -Value $label
-  Set-ItemProperty -Path $key -Name "Icon" -Value $Exe
-  Set-ItemProperty -Path $key -Name "MultiSelectModel" -Value "Player"  # allow more than 15 files
-  Set-ItemProperty -Path "$key\command" -Name "(default)" -Value "`"$Exe`" `"%1`""
+
+  $exe = Join-Path $Folder $e.Exe
+  if (-not (Test-Path -LiteralPath $exe)) { Write-Warning "Skipping '$($e.Label)': $exe not found"; continue }
+  foreach ($key in $keys) {
+    New-Item -Path "$key\command" -Force | Out-Null
+    Set-ItemProperty -Path $key -Name "(default)" -Value $e.Label
+    Set-ItemProperty -Path $key -Name "Icon" -Value $exe
+    Set-ItemProperty -Path $key -Name "MultiSelectModel" -Value "Player"  # allow more than 15 files
+    Set-ItemProperty -Path "$key\command" -Name "(default)" -Value "`"$exe`" `"%1`""
+  }
+  $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+  $shortcut.TargetPath = $exe
+  $shortcut.IconLocation = "$exe,0"
+  $shortcut.Description = $e.Label
+  $shortcut.Save()
+  Write-Host "Added '$($e.Label)' (right-click and Send to) -> $exe"
 }
-
-if ($Uninstall) {
-  if (Test-Path -LiteralPath $sendTo) { Remove-Item -LiteralPath $sendTo -Force }
-  Write-Host "Removed '$label' from the right-click menu and Send to."
-  exit 0
+if (-not $Uninstall) {
+  Write-Host ""
+  Write-Host "Windows 11: the right-click entries are under 'Show more options'."
+  Write-Host "For big batches use Send to, which converts in one go instead of one app per file."
 }
-
-$shell = New-Object -ComObject WScript.Shell
-$link = $shell.CreateShortcut($sendTo)
-$link.TargetPath = $Exe
-$link.IconLocation = "$Exe,0"
-$link.Description = $label
-$link.Save()
-
-Write-Host "Added '$label':"
-Write-Host "  A few files:   right-click a TIFF (Windows 11: Show more options)"
-Write-Host "  Big batches:   right-click -> Send to -> $label"
-Write-Host "Converter: $Exe"

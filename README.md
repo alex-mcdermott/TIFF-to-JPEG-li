@@ -10,7 +10,9 @@ than a normal 8-bit JPEG export, and the result still opens anywhere a JPEG does
 A 240 MB TIFF from a 40 MP camera typically becomes a JPEG of about 2–3 MB.
 
 It runs on **Windows** (a ready-made app) and **macOS** (a Python script you
-add to Finder and Capture One). JPEG XL and HEIC versions are included too.
+add to Finder and Capture One). JPEG XL and HEIC versions are included too,
+plus a [date/time fix](#datetime-fix) that sets any image's file dates to when
+the photo was taken, without changing the image.
 
 > ⚠️ **By default the TIFF is permanently deleted** once its JPEG has been
 > written and checked. To keep the TIFFs or send them to the Recycle Bin /
@@ -19,6 +21,7 @@ add to Finder and Capture One). JPEG XL and HEIC versions are included too.
 - [What it does](#what-it-does)
 - [Windows guide](#windows-guide)
 - [macOS guide](#macos-guide)
+- [Date/time fix](#datetime-fix)
 - [Settings](#settings)
 - [Content Credentials](#content-credentials)
 - [Other formats: JPEG XL, HEIC, AVIF](#other-formats-jpeg-xl-heic-avif)
@@ -59,8 +62,9 @@ The zip contains:
 |---|---|
 | `TIFF-to-JPEGli.exe` | The JPEG converter |
 | `TIFF-to-JPEGli.toml` | Its settings (open in Notepad) |
+| `Fix-Image-Dates.exe` | The [date/time fix](#datetime-fix) |
 | `TIFF-to-JXL.exe`, `TIFF-to-HEIF.exe` + `.toml` | JPEG XL and HEIC versions (optional) |
-| `windows-context-menu.ps1` | Adds the converter to the right-click menu |
+| `windows-context-menu.ps1` | Adds both tools to the right-click menu |
 
 ### 2. Install the tools it uses
 
@@ -116,12 +120,13 @@ Use any of these:
   ```powershell
   powershell -ExecutionPolicy Bypass -File windows-context-menu.ps1
   ```
-  Then:
-  - **A few files:** right-click the TIFFs → **Convert to JPEG (jpegli)**. On
-    Windows 11 it's under **Show more options**.
-  - **Big batches:** right-click → **Send to** → **Convert to JPEG (jpegli)**.
-    This hands the whole selection to one copy of the app, which converts 8 at
-    a time instead of starting them all at once.
+  This adds **Convert to JPEG-li** (for TIFFs) and **Apply date/time fix**
+  (for images and folders). Then:
+  - **A few files:** right-click them and choose the entry. On Windows 11 it's
+    under **Show more options**.
+  - **Big batches:** right-click → **Send to** → the entry. This hands the
+    whole selection to one copy of the app, which converts 8 at a time
+    instead of starting them all at once.
 
   Run the script again if you move the folder, or with `-Uninstall` to remove
   the entries.
@@ -188,35 +193,66 @@ open -e tiff_to_jpegli.toml
 Set `author = "Your Name"` and choose what happens to the TIFFs (see
 [Settings](#settings)).
 
-### 5. Add it to Finder's right-click menu
+### 5. Add it to Finder, Capture One and Lightroom
 
-1. Open **Automator** → **New Document** → **Quick Action**.
-2. At the top, set *Workflow receives current* to **image files** in **Finder**.
-3. Drag in **Run Shell Script** (search the actions list). Set *Shell* to
-   **/bin/zsh** and *Pass input* to **as arguments**.
-4. Replace its contents with:
+```sh
+python3 ~/Applications/TIFF-to-JPEG-li/macos/install_macos.py
+```
+
+This adds, for **Convert to JPEG-li** and **Apply date-time fix**:
+
+- **Finder Quick Actions:** select files, right-click → **Quick Actions** →
+  the action. If one doesn't appear, turn it on in **System Settings →
+  Keyboard → Keyboard Shortcuts → Services → Files and Folders**.
+- **Apps in `~/Applications`** for Capture One and Lightroom.
+  **Capture One:** export recipe → **File** tab → **Open With** → *Convert to
+  JPEG-li* (or *Apply date-time fix*). **Lightroom Classic:** **Export →
+  Post-Processing → After Export → Open in Other Application…** → the app.
+  You can also drop files onto them.
+
+The first time they run, macOS may ask to let them access the folder your
+photos are in. Allow it. Run the installer again if you move the folder, or
+with `--uninstall` to remove everything it added.
+
+<details>
+<summary>Doing it by hand in Automator instead</summary>
+
+1. Open **Automator** → **New Document** → **Quick Action** (for Finder) or
+   **Application** (for Capture One / Lightroom).
+2. For a Quick Action, set *Workflow receives current* to **image files** in
+   **Finder**.
+3. Drag in **Run Shell Script**. Set *Shell* to **/bin/zsh** and *Pass input*
+   to **as arguments**.
+4. Replace its contents with the following. For the date fix, use
+   `fix_image_dates.py` instead of `tiff_to_jpegli.py`.
    ```sh
    export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
    python3 "$HOME/Applications/TIFF-to-JPEG-li/tiff_to_jpegli.py" "$@"
    ```
-5. Save it as **Convert to JPEG (jpegli)**.
+5. Save it as **Convert to JPEG-li** (an Application goes in **Applications**).
 
-Now select TIFFs in Finder, right-click → **Quick Actions** → **Convert to
-JPEG (jpegli)**.
+</details>
 
-### 6. Use it from Capture One or Lightroom
+## Date/time fix
 
-These need an app to open, so make one with the same script:
+**Fix-Image-Dates** (`fix_image_dates.py` on macOS) sets each file's
+**modified** and **created** dates to the photo's EXIF **date taken**, so
+Explorer, Finder and photo apps sort your exports by when they were shot. It
+works on JPEG, TIFF, PNG, HEIC, AVIF, JPEG XL and raw files, and on whole
+folders (including subfolders).
 
-1. In Automator choose **New Document** → **Application**.
-2. Add **Run Shell Script** with the same settings and contents as above.
-3. Save it in **Applications** as **TIFF to JPEGli**.
-4. **Capture One:** export recipe → **File** tab → **Open With** → *TIFF to
-   JPEGli*. **Lightroom Classic:** **Export → Post-Processing → After
-   Export → Open in Other Application…** → *TIFF to JPEGli*.
+**The image itself is not changed.** Only the file-system dates are, so the
+pixels, metadata and Content Credentials stay byte-for-byte identical. Files
+without a date taken are left alone, and you're told which ones.
 
-The first time it runs, macOS may ask to let it access the folder your photos
-are in. Allow it.
+Use it like the converter: drop images or folders on it, use the right-click
+**Apply date/time fix** entry (Windows: also on folders; macOS: Quick Action),
+or choose it as the **Open With** app in a Capture One or Lightroom export,
+for exports in any format. The JPEG converter already does this for its own
+output, so you don't need both.
+
+It needs only ExifTool. On macOS, setting the *created* date also needs
+Apple's command-line tools (`xcode-select --install`).
 
 ## Settings
 
@@ -300,7 +336,7 @@ untouched. The details are in the log:
 - Windows: `%LOCALAPPDATA%\TIFF-to-JPEGli\TIFF-to-JPEGli.log`
 - macOS: `~/Library/Logs/TIFF-to-JPEGli/TIFF-to-JPEGli.log`
 
-(`TIFF-to-JXL` and `TIFF-to-HEIF` log under their own names.)
+(`TIFF-to-JXL`, `TIFF-to-HEIF` and `Fix-Image-Dates` log under their own names.)
 
 **"Signing failed, keeping the unsigned file"** in the log: c2patool couldn't
 sign. The JPEG is fine, just without Content Credentials. Set `required = true`
@@ -321,11 +357,14 @@ than the sRGB one, the platform ignores colour profiles.
 ```sh
 pip install pytest pyinstaller
 python -m pytest tests     # end-to-end tests run when the image tools are installed
-.\build.ps1                # Windows: builds dist\TIFF-to-JPEGli.exe, TIFF-to-JXL.exe, TIFF-to-HEIF.exe
+.\build.ps1                # Windows: builds dist\TIFF-to-JPEGli.exe, TIFF-to-JXL.exe, TIFF-to-HEIF.exe, Fix-Image-Dates.exe
 ```
 
 - `tiff_to_jpegli.py` is the whole engine. `tiff_to_heif.py` and
-  `tiff_to_jxl.py` are entry points that pick a different output format.
+  `tiff_to_jxl.py` are entry points that pick a different output format, and
+  `fix_image_dates.py` reuses its helpers for the date fix.
+- `scripts/windows-context-menu.ps1` and `macos/install_macos.py` set up the
+  right-click entries and apps.
 - Pushing a tag such as `v2.2.1` builds the Windows exes and publishes a
   release (`.github/workflows/release.yml`).
 - The repository uses SHA-256 object IDs, so clone with git 2.42 or newer.
