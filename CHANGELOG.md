@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- macOS installer: `--apps-dir FOLDER` puts the two apps somewhere other than
+  `~/Applications` (e.g. `/Applications/Tools`), removing copies left in the
+  old place; `--uninstall` finds them wherever they are. Explains how to
+  create a folder only an administrator can, and no longer prints
+  osacompile's "replacing existing signature" lines.
+
 ## 2.3.1 (2026-12-04)
 
 macOS fixes, from following the macOS guide on a Mac (macOS 26.6).

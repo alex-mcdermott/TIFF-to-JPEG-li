@@ -234,6 +234,14 @@ The first time they run, macOS may ask to let them access the folder your
 photos are in. Allow it. Run the installer again if you move the folder, or
 with `--uninstall` to remove everything it added.
 
+To put the two apps somewhere else, add `--apps-dir`, for example
+`--apps-dir /Applications/Tools`. Copies left in the old place are removed.
+A folder in `/Applications` needs an administrator to create it first:
+
+```sh
+sudo mkdir -p /Applications/Tools && sudo chown "$USER" /Applications/Tools
+```
+
 <details>
 <summary>Doing it by hand in Automator instead</summary>
 

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Adds "Convert to JPEG-li" and "Apply date-time fix" to macOS.
 
-    python3 macos/install_macos.py              # install
-    python3 macos/install_macos.py --uninstall  # remove
+    python3 macos/install_macos.py                                # install
+    python3 macos/install_macos.py --apps-dir /Applications/Tools # apps elsewhere
+    python3 macos/install_macos.py --uninstall                    # remove
 
 Creates, for the current user:
 
 * Finder Quick Actions (right-click -> Quick Actions) in ~/Library/Services:
     Convert to JPEG-li       for TIFF files
     Apply date-time fix      for images
-* Two small apps in ~/Applications to pick in Capture One's or Lightroom's
-  "Open With" export option, or to drop files onto:
+* Two small apps in ~/Applications (or --apps-dir) to pick in Capture One's or
+  Lightroom's "Open With" export option, or to drop files onto:
     Convert to JPEG-li.app
     Apply date-time fix.app
 
@@ -179,7 +180,9 @@ end run
     with tempfile.NamedTemporaryFile("w", suffix=".applescript", delete=False) as f:
         f.write(source)
     try:
-        subprocess.run(["osacompile", "-o", str(app), f.name], check=True)
+        compiled = subprocess.run(["osacompile", "-o", str(app), f.name], capture_output=True, text=True)
+        if compiled.returncode != 0:
+            sys.exit(f"osacompile failed: {compiled.stderr.strip()}")
     finally:
         Path(f.name).unlink()
     # osacompile leaves out a bundle identifier. Give the app one, so macOS
@@ -193,6 +196,13 @@ end run
         plistlib.dump(plist, f)
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
     return app
+
+
+def installed_apps(name: str, bundle_id: str) -> list[Path]:
+    """Copies of one of our apps that Spotlight knows about, wherever they are."""
+    found = subprocess.run(["mdfind", f"kMDItemCFBundleIdentifier == '{bundle_id}'"],
+                           capture_output=True, text=True).stdout.splitlines()
+    return [Path(p) for p in found if Path(p).name == f"{name}.app"]
 
 
 def set_quick_action_enabled(names: list[str], enabled: bool) -> None:
@@ -218,22 +228,40 @@ def set_quick_action_enabled(names: list[str], enabled: bool) -> None:
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--uninstall", action="store_true")
+    parser.add_argument("--apps-dir", type=Path, default=APPS, metavar="FOLDER",
+                        help="where to put the two apps (default: ~/Applications)")
     args = parser.parse_args()
     if sys.platform != "darwin":
         sys.exit("This installer is for macOS. On Windows, use scripts/windows-context-menu.ps1.")
+    apps_dir = args.apps_dir.expanduser().resolve()
 
+    if not args.uninstall:
+        try:
+            apps_dir.mkdir(parents=True, exist_ok=True)
+            tempfile.TemporaryFile(dir=apps_dir).close()  # can we write there?
+        except OSError as e:
+            sys.exit(f"Can't put the apps in {apps_dir}: {e.strerror}.\n"
+                     "For a folder only an administrator can change, create it once with:\n"
+                     f"    sudo mkdir -p {shlex.quote(str(apps_dir))} && "
+                     f"sudo chown \"$USER\" {shlex.quote(str(apps_dir))}")
     SERVICES.mkdir(parents=True, exist_ok=True)
-    APPS.mkdir(parents=True, exist_ok=True)
     for name, script, types, bundle_suffix in ENTRIES:
-        targets = [SERVICES / f"{name}.workflow", APPS / f"{name}.app"]
+        # Copies in ~/Applications or anywhere else (found by bundle id), so
+        # moving the apps leaves no duplicates and --uninstall finds them.
+        bundle_id = f"{BUNDLE_ID_PREFIX}.{bundle_suffix}"
+        old_apps = {APPS / f"{name}.app", apps_dir / f"{name}.app", *installed_apps(name, bundle_id)}
         if args.uninstall:
-            for t in targets:
+            for t in [SERVICES / f"{name}.workflow", *old_apps]:
                 if t.exists():
                     shutil.rmtree(t)
             print(f"Removed {name}")
             continue
         print(f"Quick Action: {write_quick_action(SERVICES, name, script, types)}")
-        print(f"App:          {write_app(APPS, name, script, f'{BUNDLE_ID_PREFIX}.{bundle_suffix}')}")
+        print(f"App:          {write_app(apps_dir, name, script, bundle_id)}")
+        for stale in old_apps - {apps_dir / f"{name}.app"}:
+            if stale.exists():
+                shutil.rmtree(stale)
+                print(f"              (removed the old copy in {stale.parent})")
     set_quick_action_enabled([entry[0] for entry in ENTRIES], not args.uninstall)
 
     # Ask macOS to pick up the changed Quick Actions straight away. -update
@@ -243,7 +271,7 @@ def main():
     subprocess.run([pbs, "-update"], check=False, capture_output=True)
     if not args.uninstall:
         print("\nIn Finder: select files, right-click -> Quick Actions.")
-        print("In Capture One / Lightroom: choose the app in ~/Applications as the 'Open With' app.")
+        print(f"In Capture One / Lightroom: choose the app in {apps_dir} as the 'Open With' app.")
         print("If a Quick Action doesn't appear, right-click a file -> Quick Actions -> Customise... and"
               " switch it on (System Settings -> General -> Login Items & Extensions -> Finder).")
 
