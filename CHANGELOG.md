@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.2 (2026-12-04)
 
 - macOS installer: `--apps-dir FOLDER` puts the two apps somewhere other than
   `~/Applications` (e.g. `/Applications/Tools`), removing copies left in the
